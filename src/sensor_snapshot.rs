@@ -1,4 +1,4 @@
-use avr_device::interrupt::{free, Mutex};
+use avr_device::interrupt::{Mutex, free};
 use core::cell::Cell;
 
 #[derive(Clone, Copy, Default)]
@@ -12,16 +12,15 @@ pub struct SensorSnapshot {
     pub knock: u16,
 }
 
-static SNAPSHOT: Mutex<Cell<SensorSnapshot>> =
-    Mutex::new(Cell::new(SensorSnapshot {
-        map: 0,
-        voltage: 0,
-        coolant: 0,
-        tps: 0,
-        add_i1: 0,
-        add_i2: 0,
-        knock: 0,
-    }));
+static SNAPSHOT: Mutex<Cell<SensorSnapshot>> = Mutex::new(Cell::new(SensorSnapshot {
+    map: 0,
+    voltage: 0,
+    coolant: 0,
+    tps: 0,
+    add_i1: 0,
+    add_i2: 0,
+    knock: 0,
+}));
 
 const ADC_CHANNELS: [u8; 7] = [2, 1, 0, 7, 6, 5, 3];
 
@@ -41,10 +40,7 @@ pub fn snapshot() -> SensorSnapshot {
 fn start_channel(channel: u8) {
     unsafe {
         core::ptr::write_volatile(0x7C as *mut u8, channel & 0x07);
-        core::ptr::write_volatile(
-            0x7A as *mut u8,
-            (1 << 7) | (1 << 6) | (1 << 3) | 0x07,
-        );
+        core::ptr::write_volatile(0x7A as *mut u8, (1 << 7) | (1 << 6) | (1 << 3) | 0x07);
     }
 }
 

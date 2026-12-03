@@ -33,6 +33,7 @@ pub extern "C" fn main() -> ! {
     loop {
         watchdog::reset();
         let _ = engine.poll_cog_changed();
+        let _ = engine.poll_timed_event();
 
         if engine.rotation_stopped() {
             engine.engine_stopped();
@@ -42,9 +43,10 @@ pub extern "C" fn main() -> ! {
         engine.throttle_open = sensors.tps > 32;
         engine.update_state_machine();
         engine.ckps.set_advance_angle(0);
-        engine
-            .ckps
-            .enable_ignition(engine.mode != EngineMode::Start || sensors.voltage > 0);
+        engine.ckps.enable_ignition(
+            !engine.timed_event_overflowed()
+                && (engine.mode != EngineMode::Start || sensors.voltage > 0),
+        );
         let _ = engine.take_stroke_event();
         let _ = engine.ckps.take_stroke_event();
     }

@@ -91,6 +91,7 @@ impl WheelTiming {
 pub enum IgnitionAction {
     DwellStart,
     Spark,
+    InjectionStart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +129,21 @@ impl<const N: usize> IgnitionQueue<N> {
         self.len
     }
 
+    pub const fn is_full(&self) -> bool {
+        self.len == N
+    }
+
+    pub fn push(&mut self, event: IgnitionEvent) -> Result<(), QueueFull> {
+        if N == 0 || self.len == N {
+            return Err(QueueFull);
+        }
+
+        self.events[self.head] = Some(event);
+        self.head = (self.head + 1) % N;
+        self.len += 1;
+        Ok(())
+    }
+
     pub fn push_after(
         &mut self,
         timer_now: u16,
@@ -135,20 +151,219 @@ impl<const N: usize> IgnitionQueue<N> {
         channel: u8,
         action: IgnitionAction,
     ) -> Result<(), QueueFull> {
-        if N == 0 || self.len == N {
-            return Err(QueueFull);
-        }
-
-        self.events[self.head] = Some(IgnitionEvent {
+        self.push(IgnitionEvent {
             deadline: timer_now.wrapping_add(delay_ticks),
             channel,
             action,
-        });
-        self.head = (self.head + 1) % N;
-        self.len += 1;
-        Ok(())
+        })
+    }
+}
+
+#[cfg(target_arch = "avr")]
+mod timer1_compare {
+    use super::{IgnitionAction, IgnitionEvent, IgnitionQueue, QueueFull, compare_register_value};
+    use avr_device::interrupt::{Mutex, free};
+    use core::cell::{Cell, RefCell};
+
+    const OCIE1A: u8 = 1 << 1;
+    const OCF1A: u8 = 1 << 1;
+    #[cfg(feature = "fuel_inject")]
+    const OCIE1B: u8 = 1 << 2;
+    #[cfg(feature = "fuel_inject")]
+    const OCF1B: u8 = 1 << 2;
+    static SCHEDULED: Mutex<RefCell<IgnitionQueue<3>>> =
+        Mutex::new(RefCell::new(IgnitionQueue::new()));
+    static DISPATCHED: Mutex<RefCell<IgnitionQueue<4>>> =
+        Mutex::new(RefCell::new(IgnitionQueue::new()));
+    #[cfg(feature = "fuel_inject")]
+    static INJECTION_PENDING: Mutex<Cell<Option<IgnitionEvent>>> = Mutex::new(Cell::new(None));
+    static DISPATCH_OVERFLOW: Mutex<Cell<bool>> = Mutex::new(Cell::new(false));
+
+    fn timer1() -> &'static avr_device::atmega1284p::tc1::RegisterBlock {
+        unsafe { &*avr_device::atmega1284p::TC1::ptr() }
     }
 
+    fn write_ocr1a(value: u16) {
+        timer1()
+            .ocr1a()
+            .write(|writer| unsafe { writer.bits(value) });
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    fn write_ocr1b(value: u16) {
+        timer1()
+            .ocr1b()
+            .write(|writer| unsafe { writer.bits(value) });
+    }
+
+    fn set_compare_a_enabled(enabled: bool) {
+        timer1().timsk1().modify(|reader, writer| unsafe {
+            writer.bits(if enabled {
+                reader.bits() | OCIE1A
+            } else {
+                reader.bits() & !OCIE1A
+            })
+        });
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    fn set_compare_b_enabled(enabled: bool) {
+        timer1().timsk1().modify(|reader, writer| unsafe {
+            writer.bits(if enabled {
+                reader.bits() | OCIE1B
+            } else {
+                reader.bits() & !OCIE1B
+            })
+        });
+    }
+
+    fn arm_compare_a(deadline: u16) {
+        timer1()
+            .tifr1()
+            .write(|writer| unsafe { writer.bits(OCF1A) });
+        write_ocr1a(deadline);
+        set_compare_a_enabled(true);
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    fn arm_compare_b(deadline: u16) {
+        timer1()
+            .tifr1()
+            .write(|writer| unsafe { writer.bits(OCF1B) });
+        write_ocr1b(deadline);
+        set_compare_b_enabled(true);
+    }
+
+    pub fn enqueue_ignition(
+        timer_now: u16,
+        delay_ticks: u16,
+        channel: u8,
+        action: IgnitionAction,
+    ) -> Result<(), QueueFull> {
+        free(|cs| {
+            let scheduled = SCHEDULED.borrow(cs);
+            let mut queue = scheduled.borrow_mut();
+            let was_empty = queue.is_empty();
+            queue.push_after(timer_now, delay_ticks, channel, action)?;
+            if was_empty {
+                arm_compare_a(timer_now.wrapping_add(delay_ticks));
+            }
+            Ok(())
+        })
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    pub fn enqueue_injection(
+        timer_now: u16,
+        delay_ticks: u16,
+        channel: u8,
+    ) -> Result<(), QueueFull> {
+        free(|cs| {
+            let pending = INJECTION_PENDING.borrow(cs);
+            if pending.get().is_some() {
+                return Err(QueueFull);
+            }
+
+            pending.set(Some(IgnitionEvent {
+                deadline: timer_now.wrapping_add(delay_ticks),
+                channel,
+                action: IgnitionAction::InjectionStart,
+            }));
+            arm_compare_b(timer_now.wrapping_add(delay_ticks));
+            Ok(())
+        })
+    }
+
+    pub fn clear_scheduled() {
+        free(|cs| {
+            SCHEDULED.borrow(cs).borrow_mut().clear();
+            DISPATCHED.borrow(cs).borrow_mut().clear();
+            set_compare_a_enabled(false);
+            #[cfg(feature = "fuel_inject")]
+            set_compare_b_enabled(false);
+            #[cfg(feature = "fuel_inject")]
+            INJECTION_PENDING.borrow(cs).set(None);
+            DISPATCH_OVERFLOW.borrow(cs).set(false);
+        });
+    }
+
+    pub fn pop_dispatched() -> Option<IgnitionEvent> {
+        free(|cs| DISPATCHED.borrow(cs).borrow_mut().pop())
+    }
+
+    pub fn overflowed() -> bool {
+        free(|cs| DISPATCH_OVERFLOW.borrow(cs).get())
+    }
+
+    #[avr_device::interrupt(atmega1284p)]
+    fn TIMER1_COMPA() {
+        free(|cs| {
+            let dispatched = DISPATCHED.borrow(cs);
+            let mut completed = dispatched.borrow_mut();
+            if completed.is_full() {
+                DISPATCH_OVERFLOW.borrow(cs).set(true);
+                set_compare_a_enabled(false);
+                return;
+            }
+
+            let scheduled = SCHEDULED.borrow(cs);
+            let mut queue = scheduled.borrow_mut();
+            let Some(event) = queue.pop() else {
+                set_compare_a_enabled(false);
+                return;
+            };
+            let _ = completed.push(event);
+
+            if let Some(next) = queue.peek() {
+                let now = timer1().tcnt1().read().bits();
+                arm_compare_a(compare_register_value(now, next.deadline));
+            } else {
+                set_compare_a_enabled(false);
+            }
+        });
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[avr_device::interrupt(atmega1284p)]
+    fn TIMER1_COMPB() {
+        free(|cs| {
+            set_compare_b_enabled(false);
+            let pending = INJECTION_PENDING.borrow(cs);
+            let Some(event) = pending.get() else {
+                return;
+            };
+
+            let dispatched = DISPATCHED.borrow(cs);
+            let mut completed = dispatched.borrow_mut();
+            if completed.is_full() {
+                DISPATCH_OVERFLOW.borrow(cs).set(true);
+                return;
+            }
+
+            let _ = completed.push(event);
+            pending.set(None);
+        });
+    }
+}
+
+#[cfg(all(target_arch = "avr", feature = "fuel_inject"))]
+pub use timer1_compare::enqueue_injection;
+#[cfg(target_arch = "avr")]
+pub use timer1_compare::{clear_scheduled, enqueue_ignition, overflowed, pop_dispatched};
+
+const COMPARE_LATE_GUARD: u16 = 65_520;
+const COMPARE_MIN_LEAD: u16 = 2;
+
+fn compare_register_value(now: u16, deadline: u16) -> u16 {
+    let remaining = deadline.wrapping_sub(now);
+    if remaining <= COMPARE_MIN_LEAD || remaining > COMPARE_LATE_GUARD {
+        now.wrapping_add(COMPARE_MIN_LEAD)
+    } else {
+        deadline.wrapping_sub(COMPARE_MIN_LEAD)
+    }
+}
+
+impl<const N: usize> IgnitionQueue<N> {
     pub fn peek(&self) -> Option<IgnitionEvent> {
         if self.len == 0 {
             return None;
@@ -233,6 +448,31 @@ mod tests {
         queue.push_after(0, 10, 0, IgnitionAction::Spark).unwrap();
         assert_eq!(
             queue.push_after(0, 20, 1, IgnitionAction::Spark),
+            Err(QueueFull)
+        );
+    }
+
+    #[test]
+    fn compare_dispatch_compensates_late_events_and_wraparound() {
+        assert_eq!(compare_register_value(100, 200), 198);
+        assert_eq!(compare_register_value(200, 201), 202);
+        assert_eq!(compare_register_value(200, 200), 202);
+        assert_eq!(compare_register_value(200, 202), 202);
+        assert_eq!(compare_register_value(65_530, 5), 3);
+    }
+
+    #[test]
+    fn dispatch_queue_capacity_is_bounded_and_reports_overflow() {
+        let mut queue = IgnitionQueue::<4>::new();
+        for channel in 0..4 {
+            queue
+                .push_after(100, u16::from(channel), channel, IgnitionAction::Spark)
+                .unwrap();
+        }
+
+        assert!(queue.is_full());
+        assert_eq!(
+            queue.push_after(100, 10, 4, IgnitionAction::Spark),
             Err(QueueFull)
         );
     }

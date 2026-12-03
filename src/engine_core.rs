@@ -33,7 +33,11 @@ use avr_device::interrupt::{Mutex, free};
 #[cfg(target_arch = "avr")]
 use core::cell::Cell;
 
-use crate::timing::{IgnitionAction, IgnitionQueue, QueueFull, WheelTiming};
+#[cfg(target_arch = "avr")]
+use crate::timing::IgnitionEvent;
+#[cfg(not(target_arch = "avr"))]
+use crate::timing::IgnitionQueue;
+use crate::timing::{IgnitionAction, QueueFull, WheelTiming};
 
 #[cfg(target_arch = "avr")]
 static COG_EVENTS: Mutex<Cell<u16>> = Mutex::new(Cell::new(0));
@@ -197,6 +201,9 @@ pub struct EngineCore {
     pub rpm: u16,
     pub throttle_open: bool,
     pub cog_changed_pending: bool,
+    #[cfg(target_arch = "avr")]
+    pending_timed_event: Option<IgnitionEvent>,
+    #[cfg(not(target_arch = "avr"))]
     pub ignition_queue: IgnitionQueue<3>,
 }
 
@@ -214,6 +221,9 @@ impl EngineCore {
             rpm: 0,
             throttle_open: false,
             cog_changed_pending: false,
+            #[cfg(target_arch = "avr")]
+            pending_timed_event: None,
+            #[cfg(not(target_arch = "avr"))]
             ignition_queue: IgnitionQueue::new(),
         }
     }
@@ -263,8 +273,11 @@ impl EngineCore {
         let Some(delay) = timing.spark_delay(angle_to_spark, period_ticks) else {
             return Ok(None);
         };
+        #[cfg(not(target_arch = "avr"))]
         self.ignition_queue
             .push_after(timer_now, delay, channel, IgnitionAction::Spark)?;
+        #[cfg(target_arch = "avr")]
+        crate::timing::enqueue_ignition(timer_now, delay, channel, IgnitionAction::Spark)?;
         Ok(Some(delay))
     }
 
@@ -285,9 +298,51 @@ impl EngineCore {
         else {
             return Ok(None);
         };
+        #[cfg(not(target_arch = "avr"))]
         self.ignition_queue
             .push_after(timer_now, delay, channel, IgnitionAction::DwellStart)?;
+        #[cfg(target_arch = "avr")]
+        crate::timing::enqueue_ignition(timer_now, delay, channel, IgnitionAction::DwellStart)?;
         Ok(Some(delay))
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    /// Enqueue an injector delay calculated by the injector timing planner.
+    pub fn schedule_injection_compare(
+        &mut self,
+        timer_now: u16,
+        delay_ticks: u16,
+        channel: u8,
+    ) -> Result<(), QueueFull> {
+        #[cfg(not(target_arch = "avr"))]
+        self.ignition_queue.push_after(
+            timer_now,
+            delay_ticks,
+            channel,
+            IgnitionAction::InjectionStart,
+        )?;
+        #[cfg(target_arch = "avr")]
+        crate::timing::enqueue_injection(timer_now, delay_ticks, channel)?;
+        Ok(())
+    }
+
+    #[cfg(target_arch = "avr")]
+    pub fn poll_timed_event(&mut self) -> bool {
+        if self.pending_timed_event.is_some() {
+            return false;
+        }
+        self.pending_timed_event = crate::timing::pop_dispatched();
+        self.pending_timed_event.is_some()
+    }
+
+    #[cfg(target_arch = "avr")]
+    pub fn take_timed_event(&mut self) -> Option<IgnitionEvent> {
+        self.pending_timed_event.take()
+    }
+
+    #[cfg(target_arch = "avr")]
+    pub fn timed_event_overflowed(&self) -> bool {
+        crate::timing::overflowed()
     }
 
     pub fn rotation_stopped(&mut self) -> bool {
@@ -300,7 +355,14 @@ impl EngineCore {
         self.cog360 = 0;
         self.rotation_timeout.set(20);
         self.ckps.reset();
+        #[cfg(target_arch = "avr")]
+        {
+            self.pending_timed_event = None;
+        }
+        #[cfg(not(target_arch = "avr"))]
         self.ignition_queue.clear();
+        #[cfg(target_arch = "avr")]
+        crate::timing::clear_scheduled();
     }
 
     pub fn poll_cog_changed(&mut self) -> bool {
@@ -419,5 +481,16 @@ mod tests {
             engine.ignition_queue.pop().unwrap().action,
             IgnitionAction::Spark
         );
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn injection_compare_schedules_a_typed_event() {
+        let mut engine = EngineCore::new();
+        engine.schedule_injection_compare(1_000, 997, 2).unwrap();
+        let event = engine.ignition_queue.pop().unwrap();
+        assert_eq!(event.deadline, 1_997);
+        assert_eq!(event.channel, 2);
+        assert_eq!(event.action, IgnitionAction::InjectionStart);
     }
 }
