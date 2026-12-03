@@ -40,7 +40,12 @@ pub extern "C" fn main() -> ! {
             engine.engine_stopped();
         }
 
-        let _sensors = sensor_snapshot::snapshot();
+        let sensors = sensor_snapshot::snapshot();
+        engine.throttle_open = sensors.tps > 32;
+        engine.update_state_machine();
+        engine.ckps.set_advance_angle(0);
+        engine.ckps.enable_ignition(engine.mode != engine_core::EngineMode::Start || sensors.voltage > 0);
         let _ = engine.take_stroke_event();
+        let _ = engine.ckps.take_stroke_event();
     }
 }
