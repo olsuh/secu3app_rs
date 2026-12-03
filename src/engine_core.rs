@@ -32,6 +32,8 @@ impl TimerContext {
 use avr_device::interrupt::{Mutex, free};
 #[cfg(target_arch = "avr")]
 use core::cell::Cell;
+#[cfg(target_arch = "avr")]
+use core::cell::RefCell;
 
 #[cfg(target_arch = "avr")]
 use crate::timing::IgnitionEvent;
@@ -40,7 +42,56 @@ use crate::timing::IgnitionQueue;
 use crate::timing::{IgnitionAction, QueueFull, WheelTiming};
 
 #[cfg(target_arch = "avr")]
-static COG_EVENTS: Mutex<Cell<u16>> = Mutex::new(Cell::new(0));
+static CKPS_CAPTURES: Mutex<RefCell<CaptureQueue<4>>> =
+    Mutex::new(RefCell::new(CaptureQueue::new()));
+#[cfg(target_arch = "avr")]
+static CKPS_CAPTURE_OVERFLOW: Mutex<Cell<bool>> = Mutex::new(Cell::new(false));
+
+struct CaptureQueue<const N: usize> {
+    captures: [Option<u16>; N],
+    head: usize,
+    tail: usize,
+    len: usize,
+}
+
+impl<const N: usize> CaptureQueue<N> {
+    const fn new() -> Self {
+        Self {
+            captures: [None; N],
+            head: 0,
+            tail: 0,
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, capture: u16) -> Result<(), QueueFull> {
+        if N == 0 || self.len == N {
+            return Err(QueueFull);
+        }
+        self.captures[self.head] = Some(capture);
+        self.head = (self.head + 1) % N;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Option<u16> {
+        if self.len == 0 {
+            return None;
+        }
+        let capture = self.captures[self.tail].take();
+        self.tail = (self.tail + 1) % N;
+        self.len -= 1;
+        capture
+    }
+
+    #[cfg(target_arch = "avr")]
+    fn clear(&mut self) {
+        self.captures = [None; N];
+        self.head = 0;
+        self.tail = 0;
+        self.len = 0;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineMode {
@@ -345,6 +396,11 @@ impl EngineCore {
         crate::timing::overflowed()
     }
 
+    #[cfg(target_arch = "avr")]
+    pub fn capture_overflowed(&self) -> bool {
+        free(|cs| CKPS_CAPTURE_OVERFLOW.borrow(cs).get())
+    }
+
     pub fn rotation_stopped(&mut self) -> bool {
         self.rotation_timeout.is_fired()
     }
@@ -358,6 +414,7 @@ impl EngineCore {
         #[cfg(target_arch = "avr")]
         {
             self.pending_timed_event = None;
+            clear_ckps_captures();
         }
         #[cfg(not(target_arch = "avr"))]
         self.ignition_queue.clear();
@@ -373,48 +430,87 @@ impl EngineCore {
 
         #[cfg(target_arch = "avr")]
         {
-            let pending = free(|cs| {
-                let events = COG_EVENTS.borrow(cs);
-                let pending = events.get();
-                if pending != 0 {
-                    events.set(pending - 1);
-                }
-                pending != 0
+            let (capture, overflowed) = free(|cs| {
+                let overflowed = CKPS_CAPTURE_OVERFLOW.borrow(cs).get();
+                let capture = if overflowed {
+                    None
+                } else {
+                    CKPS_CAPTURES.borrow(cs).borrow_mut().pop()
+                };
+                (capture, overflowed)
             });
-            if pending {
-                self.cog_changed();
-                unsafe {
-                    let low = core::ptr::read_volatile(0x86 as *const u8) as u16;
-                    let high = core::ptr::read_volatile(0x87 as *const u8) as u16;
-                    let capture = low | (high << 8);
-                    let _ = self.ckps.on_capture(capture);
-                }
+            if overflowed {
+                self.ckps.enable_ignition(false);
+                return false;
             }
-            pending
+            let Some(capture) = capture else {
+                return false;
+            };
+            self.cog_changed();
+            let _ = self.ckps.on_capture(capture);
+            true
         }
     }
 }
 
 #[cfg(target_arch = "avr")]
+fn timer1_registers() -> &'static avr_device::atmega1284p::tc1::RegisterBlock {
+    unsafe { &*avr_device::atmega1284p::TC1::ptr() }
+}
+
+#[cfg(target_arch = "avr")]
+fn clear_ckps_captures() {
+    free(|cs| {
+        CKPS_CAPTURES.borrow(cs).borrow_mut().clear();
+        CKPS_CAPTURE_OVERFLOW.borrow(cs).set(false);
+    });
+}
+
+#[cfg(target_arch = "avr")]
 pub fn init_ckps_capture() {
-    unsafe {
-        core::ptr::write_volatile(0x81 as *mut u8, (1 << 6) | 1);
-        core::ptr::write_volatile(0x6F as *mut u8, 1 << 5);
-    }
+    const ICNC1: u8 = 1 << 7;
+    const ICES1: u8 = 1 << 6;
+    const CS11: u8 = 1 << 1;
+    const CS10: u8 = 1;
+    const ICIE1: u8 = 1 << 5;
+
+    timer1_registers()
+        .tccr1a()
+        .write(|writer| unsafe { writer.bits(0) });
+    timer1_registers()
+        .tccr1b()
+        .write(|writer| unsafe { writer.bits(ICNC1 | ICES1 | CS11 | CS10) });
+    timer1_registers()
+        .timsk1()
+        .modify(|reader, writer| unsafe { writer.bits(reader.bits() | ICIE1) });
 }
 
 #[cfg(target_arch = "avr")]
 #[avr_device::interrupt(atmega1284p)]
 fn TIMER1_CAPT() {
+    let capture = timer1_registers().icr1().read().bits();
     free(|cs| {
-        let events = COG_EVENTS.borrow(cs);
-        events.set(events.get().wrapping_add(1));
+        if CKPS_CAPTURES.borrow(cs).borrow_mut().push(capture).is_err() {
+            CKPS_CAPTURE_OVERFLOW.borrow(cs).set(true);
+        }
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_queue_preserves_order_and_reports_overflow() {
+        let mut captures = CaptureQueue::<2>::new();
+        captures.push(100).unwrap();
+        captures.push(200).unwrap();
+        assert_eq!(captures.push(300), Err(QueueFull));
+
+        assert_eq!(captures.pop(), Some(100));
+        assert_eq!(captures.pop(), Some(200));
+        assert_eq!(captures.pop(), None);
+    }
 
     #[test]
     fn ckps_missing_tooth_sync_and_reset() {

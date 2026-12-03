@@ -44,7 +44,8 @@ pub extern "C" fn main() -> ! {
         engine.update_state_machine();
         engine.ckps.set_advance_angle(0);
         engine.ckps.enable_ignition(
-            !engine.timed_event_overflowed()
+            !engine.capture_overflowed()
+                && !engine.timed_event_overflowed()
                 && (engine.mode != EngineMode::Start || sensors.voltage > 0),
         );
         let _ = engine.take_stroke_event();
