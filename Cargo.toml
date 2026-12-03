@@ -1,0 +1,72 @@
+[package]
+name = "secu3app_rs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "SECU-3 Engine Control Unit firmware ported to Rust"
+repository = "https://github.com/olsuh/secu3app_rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
+debug = true
+panic = "abort"
+
+[dependencies]
+# AVR device support
+avr-device = { version = "0.9", features = ["atmega1284p"] }
+panic-halt = "1.0"
+
+# Embedded HAL traits
+embedded-hal = "1.0"
+embedded-hal-async = "1.0.0-rc.3"
+
+# Common embedded types
+embedded-time = "0.12"
+nb = "1.0"
+
+# Fixed-point math for engine calculations
+fixed = "1.3"
+
+# CRC calculation
+crc = "3.0"
+
+# Configuration via compile-time features
+[features]
+default = ["fuel_inject", "uart", "bluetooth", "obd"]
+fuel_inject = []
+carb_afr = []
+gd_control = []
+uart = []
+bluetooth = []
+obd = []
+knock = []
+dwelling = []
+phase_sensor = []
+speed_sensor = []
+aircondit = []
+evap_control = []
+uni_output = []
+intk_heating = []
+egos_heating = []
+gr_heat = []
+gr_valve = []
+sm_control = []
+immobilizer = []
+diagnostics = []
+realtime_tables = []
+deferred_crc = []
+elec_throttle = []
+hall_sync = []
+ckps_nplus1 = []
+split_angle = []
+hall_output = []
+
+# Memory layout configuration
+[package.metadata]
+avr = { mcu = "atmega1284p" }

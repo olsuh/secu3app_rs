@@ -1,0 +1,125 @@
+# agent_master_plan_000 — ROADMAP SECU-3 Firmware (C → Rust)
+
+Статус: **живой документ**, а не журнал.
+Это главный мастер план (версионируемый) перевода фьюрмвара **SECU-3** с языка C на Rust в директории
+`C:\Git\Rust\secu3\secu3app_rs`.
+
+## 1. Как читать
+Приоритеты:
+
+| метка | смысл |
+|---|---|
+| P0 | блокирует порт или может повредить мотор/процессор |
+| P1 | необходимый baseline поведения и конфигурации |
+| P2 | расширения и feature-перевод |
+| P3 | оптимизация и улучшения после функционального parity |
+
+
+## 2. Что это за проект
+
+SECU-3 — engine control unit (ECU) firmware for ATMega1284 (AVR, F_CPU = 20 000 000 Hz).
+Написан на C, содержит ~100 источников (`sources/*.c`), подключение к портам, ADC, Bluetooth,
+CAN, UART и множество lookup-tables для цифровых сигналов.
+Цель: перенести на язык Rust, соблюдая принцип Rust Zero Cost
+
+Исходный GCC-сценарий собирает 60 модулей для AVR-GCC; ключевой цикл находится в
+`C:\Git\Rust\secu3\secu3app\sources\secu3.c`. Профиль сборки использует
+ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
+
+## 3. Архитектурные решения (ADR)
+
+| № | Решение | Почему и что из этого следует |
+|---|---|---|
+| ADR-001 | Rust `no_std`, одно ядро, прерывания обрабатывают короткие критичные события | Совместимость с MCU и детерминированная модель времени |
+| ADR-002 | Сохранить именованную модульную декомпозицию C перед переписыванием алгоритмов | Уменьшает риск пропуска веток и облегчает differential review |
+| ADR-003 | Fixed-point и целочисленная арифметика там, где они есть в C | Избежать f32/f64 и preserve scaling |
+| ADR-004 | Публичное состояние инкапсулировать в типах с явными пограничными атомарными snapshot | Исключить data races между ISR и main-loop |
+| ADR-005 | Признаки сборки отражать Cargo feature-ами | Сохранить вариативность firmware и отсекать неиспользуемые modules |
+| ADR-006 | Не переводить первые 125 строк или C-комментарии механически | Переносить алгоритмы с проверкой масштабов, состояния и interrupt semantics |
+
+
+## 4. Что уже сделано
+
+- Создан мастер-план и зафиксировано текущее состояние репозитория.
+- Cargo-проект содержит цель ATmega1284P и feature-наборы.
+- Проанализирован главный loop оригинала: watchdog, cog/rotation timeout, sampling,
+  suspended operations, engine state machine, actuators, stroke events и timing update.
+- Найдена блокирующая ошибка манифеста: в `Cargo.toml` была указана недоступная
+  версия `avr-device = 0.10`; установлена совместимая версия `0.9`.
+- В открытом registry не найден пакет `avr-hal`; на bootstrap-этапе dependency
+  временно ограничена подтверждённым `avr-device = 0.9`, без speculative HAL API.
+- Хостовая smoke-проверка `cargo check` проходит с feature `atmega1284p`;
+  реальная AVR link/build verification ещё не выполнена.
+- Исходный Rust `main.rs` сведён к минимальному no_std entry point без фиктивных
+  модулей, чтобы заготовка не скрывала незавершённый перенос.
+
+
+## 5. Очередь работ
+
+| приоритет | задача | критерий готовности |
+|---|---|---|
+| P0 | Настроить и проверить Rust-toolchain/target для AVR | Есть воспроизводимая команда сборки и `.elf` для ATmega1284P |
+| P0 | Реализовать virtual 10 ms system timer и watchdog API | Main loop может безопасно выполняться по исходной семантике |
+| P0 | Реализовать ADC и усреднение sensor values | Измерения возвращают ожидаемые scaled значения с snapshot для ISR |
+| P0 | Перенести CKPS/cam synchronization | Есть unit-тесты порогов зубьев и обработка cog/stroke |
+| P0 | Перенести engine state machine в Rust | START/IDLE/WORK получает те же границы и corrections |
+| P1 | Перенести timing, injection и dwell | Испытывается на reference tables и на C data test vectors |
+| P1 | Перенести EEPROM/flash parameters и tables | Проверены layout, scaling, CRC и write batching |
+| P1 | Перенести UART/protocol и suspended operations | Round-trip protocol тесты и no panic in hot paths |
+| P1 | Перенести actuator control modules | Все feature gates соответствуют Makefile/PIN config |
+| P2 | Перенести diagnostics, OBD, LTFT и optional modules | Feature сборки и README-инструкции готовы |
+| P2 | Differential verification и flash-image checks | Отчёт показывает parity по алгоритмам и размеру бинарника |
+
+
+## 6. Rust Zero Cost
+
+Запрещённые шаблоны на первом этапе:
+
+- heap allocation и динамические dispatch в interrupt/main hot paths;
+- скрытая двойная или плавающая точность для fixed-point таблиц;
+- копирование больших ECU structures из ISR;
+- `unwrap`/`expect` в runtime cycle для чувствительной логики;
+- безусловные feature-модули вне Cargo feature gates.
+
+Разрешено: типизированные enum-состояния, const tables, small stack buffers,
+`#[repr(C)]` только для wire/layout compatibility, и monomorphization.
+
+
+## 7. Ограничения и риски
+
+- `avr-hal 0.8` и установленный AVR Rust toolchain должны быть подтверждены под
+  ATmega1284P; хостовая cargo-сборка не является hardware verification.
+- C использует низкоуровневую I/O и 61 единицу прерываний/таймеров; дословная
+  текстовая конвертация без проверки interrupt priorities будет небезопасна.
+- EEPROM и таблицы занимают ограниченный flash/RAM; размер и `.eeprom` layout
+  должны отслеживаться на каждом milestone.
+- Исходный C содержит несколько взаимоисключающих алгоритмов CKP
+  (2CH/HALL/N+1/CAM/ODD); их нужно закладывать как отдельные feature paths.
+- Задача является большим переносом и требует поэтапной верификации вместо
+  однократной замены всего кода.
+
+
+## 8. Быстрая проверка
+
+Для текущего этапа ожидается команда:
+
+```powershell
+Set-Location C:\Git\Rust\secu3\secu3app_rs
+cargo check
+```
+
+Полная AVR-сборка должна добавить и проверить цель AVR, например
+`rustup target add avr-unknown-gnu-atmega1284p` только после подтверждения
+наличия поддерживаемого target в локальной toolchain.
+
+
+## 9. Ссылки
+
+- [Исходный главный loop](C:\Git\Rust\secu3\secu3app\sources\secu3.c)
+- [GCC build profile](C:\Git\Rust\secu3\secu3app\Makefile_gcc)
+- [Engine logic](C:\Git\Rust\secu3\secu3app\sources\eculogic.c)
+- [Crankshaft algorithm](C:\Git\Rust\secu3\secu3app\sources\ckps.c)
+- [ADC implementation](C:\Git\Rust\secu3\secu3app\sources\adc.c)
+- [Virtual timers](C:\Git\Rust\secu3\secu3app\sources\vstimer.c)
+
+
