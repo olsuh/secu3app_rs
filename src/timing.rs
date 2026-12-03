@@ -1,4 +1,5 @@
-const ANGLE_MULTIPLIER: u32 = 32;
+/// Число целочисленных единиц, используемых для представления одного градуса.
+pub const ANGLE_MULTIPLIER: u32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WheelTiming {
@@ -8,6 +9,10 @@ pub struct WheelTiming {
 }
 
 impl WheelTiming {
+    /// Создаёт расчётную геометрию колеса.
+    ///
+    /// `wheel_teeth` — число позиций зубьев на оборот, включая пропуски;
+    /// поддерживаются значения от 16 до 200.
     pub fn new(wheel_teeth: u16) -> Option<Self> {
         if !(16..=200).contains(&wheel_teeth) {
             return None;
@@ -46,6 +51,11 @@ impl WheelTiming {
         }
     }
 
+    /// Переводит остаток угла до искры в такты Timer1.
+    ///
+    /// `angle_to_spark` задаётся в единицах `ANGLE_MULTIPLIER`,
+    /// `period_ticks` — длительность одного зубового периода. Угол вне окна
+    /// двух зубьев отклоняется.
     pub fn spark_delay(&self, angle_to_spark: u16, period_ticks: u16) -> Option<u16> {
         if angle_to_spark > self.degrees_per_tooth.saturating_mul(2) {
             return None;
@@ -53,6 +63,24 @@ impl WheelTiming {
         self.angle_to_compare_delay(angle_to_spark, period_ticks, 2)
     }
 
+    /// Вычисляет задержку до начала впрыска внутри окна длиной два зуба.
+    ///
+    /// `angle_to_injection` задаётся в единицах `ANGLE_MULTIPLIER`, а
+    /// `period_ticks` — длительность одного зубового периода в тактах Timer1.
+    /// Из расчёта вычитаются два такта на задержку COMPB ISR.
+    pub fn injection_delay(&self, angle_to_injection: u16, period_ticks: u16) -> Option<u16> {
+        if angle_to_injection > self.degrees_per_tooth.saturating_mul(2) {
+            return None;
+        }
+        self.angle_to_compare_delay(angle_to_injection, period_ticks, 2)
+    }
+
+    /// Вычисляет момент начала накопления катушки относительно текущего зуба.
+    ///
+    /// `angle_to_spark` — остаток угла до искры в единицах `ANGLE_MULTIPLIER`;
+    /// `period_ticks`, `dwell_ticks` и `dead_time_ticks` измеряются в тактах
+    /// Timer1. Возвращает `None`, если до момента начала накопления ещё больше
+    /// двух зубовых периодов или промежуточный расчёт переполняется.
     pub fn dwell_delay(
         &self,
         angle_to_spark: i32,
@@ -433,6 +461,13 @@ mod tests {
         assert_eq!(timing.spark_delay(192, 1000), Some(997));
         assert_eq!(timing.spark_delay(385, 1000), None);
         assert_eq!(timing.spark_delay(1, 1), None);
+    }
+
+    #[test]
+    fn injection_delay_matches_compb_timer_compensation() {
+        let timing = WheelTiming::new(60).unwrap();
+        assert_eq!(timing.injection_delay(192, 1000), Some(997));
+        assert_eq!(timing.injection_delay(385, 1000), None);
     }
 
     #[test]

@@ -54,9 +54,12 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   `-Zbuild-std=core`, `target-cpu=atmega1284p` и AVR-GCC 16.1.0.
 - Исходный Rust `main.rs` сведён к минимальному no_std entry point без фиктивных
   модулей, чтобы заготовка не скрывала незавершённый перенос.
-- Для стандартного CKPS 60-2 добавлены tooth-latch/current-angle tracking и
-  C-derived dwell/spark planning; физические выходы остаются отключёнными, а
-  runtime TDC/dwell configuration пока не подключена.
+- Для стандартного CKPS 60-2 добавлены фиксация угла и отсчёт текущего угла,
+  а также расчёт накопления катушки и искры по алгоритму C. Физические выходы
+  остаются отключёнными; параметры ВМТ и накопления катушки не загружаются.
+- При возможности `fuel_inject` добавлены расчёт фазы по каналам и планирование
+  начала импульса через Timer1 COMPB. Физические выходы форсунок отключены,
+  параметры впрыска пока не загружаются.
 
 
 ## 5. Очередь работ
@@ -71,7 +74,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P0 | Реализовать ADC и усреднение sensor values | Измерения возвращают ожидаемые scaled значения с snapshot для ISR |
 | P0 | Перенести CKPS/cam synchronization | Есть unit-тесты порогов зубьев и обработка cog/stroke |
 | P0 | Перенести engine state machine в Rust | START/IDLE/WORK получает те же границы и corrections |
-| P1 | Перенести timing, injection и dwell | **В работе:** fixed-point C-derived spark/dwell planning, tooth-latch и Timer1 COMPA dispatch реализованы; runtime schedule configuration и injector phase planner ещё не перенесены |
+| P1 | Перенести timing, injection и dwell | **В работе:** целочисленное планирование искры, накопления катушки и фазы впрыска с Timer1 COMPA/COMPB реализовано; загрузка настроек и физические выходы не подключены |
 | P1 | Перенести EEPROM/flash parameters и tables | Проверены layout, scaling, CRC и write batching |
 | P1 | Перенести UART/protocol и suspended operations | Round-trip protocol тесты и no panic in hot paths |
 | P1 | Перенести actuator control modules | Все feature gates соответствуют Makefile/PIN config |

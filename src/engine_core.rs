@@ -39,7 +39,18 @@ use core::cell::RefCell;
 use crate::timing::IgnitionEvent;
 #[cfg(not(target_arch = "avr"))]
 use crate::timing::IgnitionQueue;
-use crate::timing::{IgnitionAction, QueueFull, WheelTiming};
+use crate::timing::{ANGLE_MULTIPLIER, IgnitionAction, QueueFull, WheelTiming};
+
+#[cfg(feature = "fuel_inject")]
+/// Максимум каналов совпадает с `IGN_CHANNELS_MAX` в исходном CKPS алгоритме.
+const MAX_INJECTION_CHANNELS: usize = 8;
+
+#[cfg(feature = "fuel_inject")]
+const FULL_CYCLE_ANGLE: i32 = 720 * ANGLE_MULTIPLIER as i32;
+
+#[cfg(feature = "fuel_inject")]
+/// Число зубьев, на которое исходный алгоритм запрещает повторный захват канала.
+const INJECTION_SKIP_TEETH_AFTER_PLAN: u8 = 4;
 
 #[cfg(target_arch = "avr")]
 static CKPS_CAPTURES: Mutex<RefCell<CaptureQueue<4>>> =
@@ -102,13 +113,19 @@ pub enum EngineMode {
 
 #[derive(Clone, Copy)]
 pub struct CkpsConfig {
+    /// Число позиций зубьев на оборот, включая отсутствующие зубья.
+    /// Для стандартного колеса 60-2 значение равно 60.
     pub wheel_teeth: u16,
+    /// Число отсутствующих зубьев на колесе; для 60-2 равно 2.
     pub missing_teeth: u8,
+    /// Число начальных захватов, используемых для стабилизации оценки периода.
     pub skip_teeth: u16,
+    /// Порог обнаружения пропуска в формате Q8: 640 означает 2,5 периода.
     pub missing_threshold_factor: u16,
 }
 
 impl CkpsConfig {
+    /// Возвращает параметры стандартного колеса 60-2 и начального пропуска 12 зубьев.
     pub const fn default_missing_two() -> Self {
         Self {
             wheel_teeth: 60,
@@ -121,41 +138,120 @@ impl CkpsConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IgnitionScheduleConfig {
+    /// Номер зуба ВМТ в цикле 720°, нумерация с 1 до `2 * wheel_teeth`.
     pub tdc_cog: u16,
+    /// Нулевой индекс логического канала, для которого строится расписание.
     pub channel: u8,
+    /// Общее число логических каналов; применяется также для защиты индекса.
     pub channel_count: u8,
+    /// Длительность накопления катушки в тактах Timer1.
     pub dwell_ticks: u16,
+    /// Минимальная защитная задержка перед накоплением катушки, в тактах Timer1.
     pub dead_time_ticks: u16,
 }
 
+/// Привязка заданного угла впрыска к выбранной точке импульса.
+///
+/// Для середины алгоритм вычитает половину длительности импульса из угла,
+/// для конца — полную длительность; это оставляет рассчитанное событие на
+/// начале импульса.
+#[cfg(feature = "fuel_inject")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlannedIgnitionEvent {
+pub enum InjectionPulseReference {
+    /// Заданный угол соответствует началу импульса.
+    Begin,
+    /// Заданный угол соответствует середине импульса.
+    Middle,
+    /// Заданный угол соответствует концу импульса.
+    End,
+}
+
+/// Параметры расчёта угла и COMPB-событий впрыска.
+#[cfg(feature = "fuel_inject")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InjectionScheduleConfig {
+    /// Угол до ВМТ в единицах `ANGLE_MULTIPLIER` (32 единицы/градус); угол
+    /// периодически нормализуется в диапазон полного цикла 720°.
+    pub phase: i16,
+    /// Текущая длительность импульса в тактах Timer1.
+    pub pulse_width_ticks: u16,
+    /// Какая точка импульса должна совпасть с заданным углом `phase`.
+    pub pulse_reference: InjectionPulseReference,
+    /// Номер зуба ВМТ первого канала в цикле 720°, нумерация с 1.
+    pub base_tdc_cog: u16,
+    /// Число каналов впрыска; допустимый диапазон — от 1 до 8.
+    pub channel_count: u8,
+}
+
+/// Причина отказа при настройке расписания впрыска.
+#[cfg(feature = "fuel_inject")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InjectionScheduleError {
+    /// Геометрия колеса не поддерживается угловым планировщиком.
+    InvalidWheelGeometry,
+    /// Номер базовой ВМТ не входит в диапазон зубьев цикла 720°.
+    InvalidBaseTdcCog,
+    /// Число каналов равно нулю или превышает поддерживаемый максимум.
+    InvalidChannelCount,
+    /// Для поправки середины/конца импульса ещё нет измеренного периода зуба.
+    PeriodUnavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedTimerEvent {
+    /// Временная метка обработанного зуба Timer1, от которой отсчитывается задержка.
     pub timer_now: u16,
+    /// Задержка до события в тактах Timer1.
     pub delay_ticks: u16,
+    /// Нулевой индекс логического канала события.
     pub channel: u8,
+    /// Тип события; физический вывод этим планировщиком не переключается.
     pub action: IgnitionAction,
 }
 
 pub struct CkpsState {
+    /// Геометрия колеса и параметры обнаружения опорного пропуска.
     pub config: CkpsConfig,
+    /// Признак того, что опорный пропуск колеса уже распознан.
     pub synchronized: bool,
+    /// Текущее состояние поиска синхронизации CKPS.
     pub starting_mode: u8,
+    /// Номер зуба в цикле 720°, начиная с единицы после синхронизации.
     pub cog: u16,
+    /// Номер зуба в пределах одного оборота коленвала.
     pub cog360: u16,
+    /// Длительность последнего интервала между захватами, в тактах Timer1.
     pub period_curr: u16,
+    /// Длительность предыдущего нормального интервала, в тактах Timer1.
     pub period_prev: u16,
+    /// Предыдущее 16-битное значение регистра захвата ICR1.
     pub icr_prev: u16,
+    /// Признак ожидающего события синхронизации рабочего цикла.
     pub stroke_event_pending: bool,
+    /// Зафиксированная ошибка геометрии или положения опорного пропуска.
     pub error: bool,
+    /// Остаток угла от фиксирующего зуба, в единицах `ANGLE_MULTIPLIER`.
     pub current_angle: u16,
+    /// Зафиксированный угол опережения, в единицах `ANGLE_MULTIPLIER`.
     pub advance_angle: i16,
     advance_angle_buffered: i16,
     pub ignition_enabled: bool,
     ignition_schedule: Option<IgnitionScheduleConfig>,
+    #[cfg(feature = "fuel_inject")]
+    injection_schedule: Option<InjectionScheduleConfig>,
+    /// Новые углы, которые будут применены при синхронизации расписания.
+    #[cfg(feature = "fuel_inject")]
+    injection_angles: [u16; MAX_INJECTION_CHANNELS],
+    /// Согласованный снимок углов, используемый tooth-планировщиком.
+    #[cfg(feature = "fuel_inject")]
+    injection_angles_safe: [u16; MAX_INJECTION_CHANNELS],
+    /// Защита от повторной постановки события в течение четырёх зубьев.
+    #[cfg(feature = "fuel_inject")]
+    injection_skip_teeth: [u8; MAX_INJECTION_CHANNELS],
     spark_pending: bool,
     dwell_pending: bool,
     dwell_blocked: bool,
-    planned_events: [Option<PlannedIgnitionEvent>; 6],
+    planned_events: [Option<PlannedTimerEvent>; 6],
     planned_head: usize,
     planned_tail: usize,
     planned_len: usize,
@@ -163,6 +259,9 @@ pub struct CkpsState {
 }
 
 impl CkpsState {
+    /// Создаёт начальное состояние декодера CKPS с заданной геометрией колеса.
+    ///
+    /// `config` задаёт число зубьев, пропуски и порог синхронизации.
     pub const fn new(config: CkpsConfig) -> Self {
         Self {
             config,
@@ -180,6 +279,14 @@ impl CkpsState {
             advance_angle_buffered: 0,
             ignition_enabled: true,
             ignition_schedule: None,
+            #[cfg(feature = "fuel_inject")]
+            injection_schedule: None,
+            #[cfg(feature = "fuel_inject")]
+            injection_angles: [0; MAX_INJECTION_CHANNELS],
+            #[cfg(feature = "fuel_inject")]
+            injection_angles_safe: [0; MAX_INJECTION_CHANNELS],
+            #[cfg(feature = "fuel_inject")]
+            injection_skip_teeth: [0; MAX_INJECTION_CHANNELS],
             spark_pending: false,
             dwell_pending: false,
             dwell_blocked: false,
@@ -212,6 +319,11 @@ impl CkpsState {
         self.planned_tail = 0;
         self.planned_len = 0;
         self.schedule_failed = false;
+        #[cfg(feature = "fuel_inject")]
+        {
+            self.injection_angles_safe = self.injection_angles;
+            self.injection_skip_teeth = [0; MAX_INJECTION_CHANNELS];
+        }
     }
 
     fn gap_detected(&self) -> bool {
@@ -224,6 +336,12 @@ impl CkpsState {
         self.period_curr > barrier
     }
 
+    /// Обрабатывает сохранённую временную метку входного захвата Timer1.
+    ///
+    /// `capture` — значение ICR1 в тактах Timer1, а не время вызова main-loop.
+    /// Возвращает `true`, если захват обработан после синхронизации; `false`
+    /// означает, что декодер ещё собирает интервалы для поиска опорного зуба
+    /// либо обнаружил некорректную геометрию колеса.
     pub fn on_capture(&mut self, capture: u16) -> bool {
         if WheelTiming::new(self.config.wheel_teeth).is_none()
             || u16::from(self.config.missing_teeth) >= self.config.wheel_teeth
@@ -254,6 +372,8 @@ impl CkpsState {
                     self.dwell_blocked = self
                         .ignition_schedule
                         .is_some_and(|schedule| schedule.channel_count == 1);
+                    #[cfg(feature = "fuel_inject")]
+                    self.sync_injection_angles();
                     self.process_ckps_tooth(1, capture);
                     self.cog = 2;
                     self.cog360 = 2;
@@ -302,89 +422,154 @@ impl CkpsState {
         true
     }
 
+    /// Обрабатывает штатный или восстановленный зуб и планирует события.
+    ///
+    /// `cog` — номер текущего зуба в цикле 720°; `timer_now` — временная метка
+    /// этого зуба в Timer1, включая оценённое время восстановленного зуба.
     fn process_ckps_tooth(&mut self, cog: u16, timer_now: u16) {
         if self.schedule_failed {
             return;
         }
-        let Some(schedule) = self.ignition_schedule else {
-            return;
-        };
         let Some(wheel_timing) = WheelTiming::new(self.config.wheel_teeth) else {
             self.schedule_failed = true;
             return;
         };
 
-        const START_ANGLE: u32 = 66 * 32;
         let degrees_per_cog = wheel_timing.degrees_per_tooth();
-        let latch_cogs =
-            (START_ANGLE + u32::from(degrees_per_cog) - 1) / u32::from(degrees_per_cog);
-        let start_angle = (latch_cogs * u32::from(degrees_per_cog)) as u16;
-        let total_cogs = i32::from(self.config.wheel_teeth) * 2;
-        let latch_cog = (i32::from(schedule.tdc_cog) - latch_cogs as i32).rem_euclid(total_cogs);
-        let latch_cog = if latch_cog == 0 {
-            total_cogs as u16
-        } else {
-            latch_cog as u16
-        };
+        if let Some(schedule) = self.ignition_schedule {
+            const LATCH_ANGLE: u32 = 66 * ANGLE_MULTIPLIER;
+            let latch_cogs =
+                (LATCH_ANGLE + u32::from(degrees_per_cog) - 1) / u32::from(degrees_per_cog);
+            let start_angle = (latch_cogs * u32::from(degrees_per_cog)) as u16;
+            let total_cogs = i32::from(self.config.wheel_teeth) * 2;
+            let latch_cog =
+                (i32::from(schedule.tdc_cog) - latch_cogs as i32).rem_euclid(total_cogs);
+            let latch_cog = if latch_cog == 0 {
+                total_cogs as u16
+            } else {
+                latch_cog as u16
+            };
 
-        if cog == latch_cog {
-            self.current_angle = start_angle;
-            self.advance_angle = self.advance_angle_buffered;
-            self.spark_pending = true;
-        }
-
-        let teeth_to_tdc = (i32::from(schedule.tdc_cog) - i32::from(cog)).rem_euclid(total_cogs);
-        let teeth_to_tdc = if teeth_to_tdc == 0 {
-            total_cogs
-        } else {
-            teeth_to_tdc
-        };
-        let angle_to_spark =
-            teeth_to_tdc * i32::from(degrees_per_cog) - i32::from(self.advance_angle);
-
-        if self.dwell_blocked && angle_to_spark > START_ANGLE as i32 {
-            self.dwell_blocked = false;
-        }
-        if self.dwell_pending && !self.dwell_blocked {
-            if let Some(delay_ticks) = wheel_timing.dwell_delay(
-                angle_to_spark,
-                self.period_curr,
-                schedule.dwell_ticks,
-                schedule.dead_time_ticks,
-            ) {
-                self.push_planned_event(PlannedIgnitionEvent {
-                    timer_now,
-                    delay_ticks,
-                    channel: schedule.channel,
-                    action: IgnitionAction::DwellStart,
-                });
-                self.dwell_pending = false;
+            if cog == latch_cog {
+                self.current_angle = start_angle;
+                self.advance_angle = self.advance_angle_buffered;
+                self.spark_pending = true;
             }
-        }
 
-        if self.spark_pending {
-            let spark_diff = self.current_angle.wrapping_sub(self.advance_angle as u16);
-            if spark_diff <= degrees_per_cog.saturating_mul(2) {
-                if let Some(delay_ticks) = wheel_timing.spark_delay(spark_diff, self.period_curr) {
-                    self.push_planned_event(PlannedIgnitionEvent {
+            let teeth_to_tdc =
+                (i32::from(schedule.tdc_cog) - i32::from(cog)).rem_euclid(total_cogs);
+            let teeth_to_tdc = if teeth_to_tdc == 0 {
+                total_cogs
+            } else {
+                teeth_to_tdc
+            };
+            let angle_to_spark =
+                teeth_to_tdc * i32::from(degrees_per_cog) - i32::from(self.advance_angle);
+
+            if self.dwell_blocked && angle_to_spark > LATCH_ANGLE as i32 {
+                self.dwell_blocked = false;
+            }
+            if self.dwell_pending && !self.dwell_blocked {
+                if let Some(delay_ticks) = wheel_timing.dwell_delay(
+                    angle_to_spark,
+                    self.period_curr,
+                    schedule.dwell_ticks,
+                    schedule.dead_time_ticks,
+                ) {
+                    self.push_planned_event(PlannedTimerEvent {
                         timer_now,
-                        delay_ticks,
                         channel: schedule.channel,
-                        action: IgnitionAction::Spark,
+                        delay_ticks,
+                        action: IgnitionAction::DwellStart,
                     });
-                    self.spark_pending = false;
-                    self.dwell_pending = true;
-                } else {
-                    self.schedule_failed = true;
-                    self.spark_pending = false;
+                    self.dwell_pending = false;
                 }
             }
+
+            if self.spark_pending {
+                let spark_diff = self.current_angle.wrapping_sub(self.advance_angle as u16);
+                if spark_diff <= degrees_per_cog.saturating_mul(2) {
+                    if let Some(delay_ticks) =
+                        wheel_timing.spark_delay(spark_diff, self.period_curr)
+                    {
+                        self.push_planned_event(PlannedTimerEvent {
+                            timer_now,
+                            delay_ticks,
+                            channel: schedule.channel,
+                            action: IgnitionAction::Spark,
+                        });
+                        self.spark_pending = false;
+                        self.dwell_pending = true;
+                    } else {
+                        self.schedule_failed = true;
+                        self.spark_pending = false;
+                    }
+                }
+            }
+
+            self.current_angle = self.current_angle.wrapping_sub(degrees_per_cog);
         }
 
-        self.current_angle = self.current_angle.wrapping_sub(degrees_per_cog);
+        #[cfg(feature = "fuel_inject")]
+        self.process_injection_tooth(cog, timer_now, wheel_timing);
     }
 
-    fn push_planned_event(&mut self, event: PlannedIgnitionEvent) {
+    #[cfg(feature = "fuel_inject")]
+    /// Проверяет один зуб для каждого канала и при необходимости ставит COMPB-событие.
+    ///
+    /// `cog` — номер зуба в цикле 720°; `timer_now` — временная метка его захвата;
+    /// `timing` содержит фиксированную геометрию колеса и обратный коэффициент.
+    fn process_injection_tooth(&mut self, cog: u16, timer_now: u16, timing: WheelTiming) {
+        let Some(schedule) = self.injection_schedule else {
+            return;
+        };
+        let degrees_per_cog = timing.degrees_per_tooth();
+
+        for channel in 0..usize::from(schedule.channel_count) {
+            if self.injection_skip_teeth[channel] != 0 {
+                self.injection_skip_teeth[channel] -= 1;
+                continue;
+            }
+
+            let angle_at_tooth = i32::from(cog) * i32::from(degrees_per_cog);
+            let angle_to_injection = (i32::from(self.injection_angles_safe[channel])
+                - angle_at_tooth)
+                .rem_euclid(FULL_CYCLE_ANGLE) as u16;
+            if angle_to_injection > degrees_per_cog.saturating_mul(2) {
+                continue;
+            }
+
+            let Some(delay_ticks) = timing.injection_delay(angle_to_injection, self.period_curr)
+            else {
+                self.mark_schedule_failed();
+                return;
+            };
+            self.push_planned_event(PlannedTimerEvent {
+                timer_now,
+                delay_ticks,
+                channel: channel as u8,
+                action: IgnitionAction::InjectionStart,
+            });
+            if self.schedule_failed {
+                return;
+            }
+
+            self.sync_injection_angles();
+            self.injection_skip_teeth[channel] = INJECTION_SKIP_TEETH_AFTER_PLAN;
+        }
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    fn sync_injection_angles(&mut self) {
+        let Some(schedule) = self.injection_schedule else {
+            return;
+        };
+        for channel in 0..usize::from(schedule.channel_count) {
+            self.injection_angles_safe[channel] = self.injection_angles[channel];
+        }
+    }
+
+    fn push_planned_event(&mut self, event: PlannedTimerEvent) {
         if self.schedule_failed {
             return;
         }
@@ -401,6 +586,9 @@ impl CkpsState {
         core::mem::replace(&mut self.stroke_event_pending, false)
     }
 
+    /// Сохраняет угол опережения для фиксации на следующем фиксирующем зубе.
+    ///
+    /// `angle` измеряется в единицах `ANGLE_MULTIPLIER` (32 единицы на градус).
     pub fn set_advance_angle(&mut self, angle: i16) {
         self.advance_angle_buffered = angle;
     }
@@ -409,6 +597,11 @@ impl CkpsState {
         self.ignition_enabled = enabled;
     }
 
+    /// Проверяет и включает планирование накопления катушки и искры без управления выводами.
+    ///
+    /// `schedule.tdc_cog` и `schedule.channel` задают точку ВМТ и логический
+    /// канал; длительность накопления и защитная задержка задаются в тактах Timer1. Возвращает
+    /// `false`, если номер зуба или канал не входят в допустимые границы.
     pub fn configure_ignition_schedule(&mut self, schedule: IgnitionScheduleConfig) -> bool {
         let total_cogs = self.config.wheel_teeth.saturating_mul(2);
         if schedule.tdc_cog == 0
@@ -431,7 +624,65 @@ impl CkpsState {
         true
     }
 
-    pub fn take_planned_ignition_event(&mut self) -> Option<PlannedIgnitionEvent> {
+    /// Настраивает углы начала впрыска для планировщика COMPB.
+    ///
+    /// `phase` — угол до ВМТ, умноженный на 32; `pulse_width_ticks` — длительность
+    /// импульса в тактах Timer1; `base_tdc_cog` — зуб ВМТ первого канала в
+    /// цикле 720°; `channel_count` — число каналов (от 1 до 8). Для режимов
+    /// `Middle` и `End` нужен измеренный период зуба, чтобы перевести ширину
+    /// импульса из времени в угол.
+    #[cfg(feature = "fuel_inject")]
+    pub fn configure_injection_schedule(
+        &mut self,
+        schedule: InjectionScheduleConfig,
+    ) -> Result<(), InjectionScheduleError> {
+        let total_cogs = self.config.wheel_teeth.saturating_mul(2);
+        if schedule.base_tdc_cog == 0 || schedule.base_tdc_cog > total_cogs {
+            return Err(InjectionScheduleError::InvalidBaseTdcCog);
+        }
+        if schedule.channel_count == 0
+            || usize::from(schedule.channel_count) > MAX_INJECTION_CHANNELS
+        {
+            return Err(InjectionScheduleError::InvalidChannelCount);
+        }
+
+        let timing = WheelTiming::new(self.config.wheel_teeth)
+            .ok_or(InjectionScheduleError::InvalidWheelGeometry)?;
+        let mut phase = FULL_CYCLE_ANGLE - i32::from(schedule.phase);
+        if schedule.pulse_reference != InjectionPulseReference::Begin {
+            if self.period_curr == 0 {
+                return Err(InjectionScheduleError::PeriodUnavailable);
+            }
+            let pulse_angle = (u32::from(schedule.pulse_width_ticks)
+                * u32::from(timing.degrees_per_tooth())
+                / u32::from(self.period_curr)) as i32;
+            phase -= match schedule.pulse_reference {
+                InjectionPulseReference::Begin => 0,
+                InjectionPulseReference::Middle => pulse_angle >> 1,
+                InjectionPulseReference::End => pulse_angle,
+            };
+        }
+        let phase = phase.rem_euclid(FULL_CYCLE_ANGLE);
+        // Сохраняем Q8-порядок C: дробная часть числа зубьев отбрасывается
+        // только после умножения индекса канала на шаг между каналами.
+        let cogs_per_channel_q8 = (u32::from(total_cogs) << 8) / u32::from(schedule.channel_count);
+
+        self.injection_angles = [0; MAX_INJECTION_CHANNELS];
+        for channel in 0..u32::from(schedule.channel_count) {
+            let channel_offset = ((channel * cogs_per_channel_q8) >> 8) as i32;
+            let tdc_cog = timing.normalize_tooth(i32::from(schedule.base_tdc_cog) + channel_offset);
+            let angle = (i32::from(tdc_cog) * i32::from(timing.degrees_per_tooth()) + phase)
+                .rem_euclid(FULL_CYCLE_ANGLE);
+            self.injection_angles[channel as usize] = angle as u16;
+        }
+        self.injection_schedule = Some(schedule);
+        if !self.synchronized {
+            self.sync_injection_angles();
+        }
+        Ok(())
+    }
+
+    pub fn take_planned_timer_event(&mut self) -> Option<PlannedTimerEvent> {
         if self.planned_len == 0 {
             return None;
         }
@@ -526,6 +777,11 @@ impl EngineCore {
         }
     }
 
+    /// Добавляет заранее рассчитанное событие искры в очередь Timer1.
+    ///
+    /// `timer_now` — временная метка Timer1, `angle_to_spark` — остаток угла в
+    /// единицах `ANGLE_MULTIPLIER`, `period_ticks` — длительность зуба в
+    /// тактах Timer1, `channel` — нулевой индекс логического канала.
     pub fn schedule_spark(
         &mut self,
         timer_now: u16,
@@ -547,6 +803,11 @@ impl EngineCore {
         Ok(Some(delay))
     }
 
+    /// Добавляет заранее рассчитанное начало накопления катушки в очередь Timer1.
+    ///
+    /// `angle_to_spark` измеряется в единицах `ANGLE_MULTIPLIER`;
+    /// `period_ticks`, `dwell_ticks` и `dead_time_ticks` — такты Timer1;
+    /// `channel` — нулевой индекс логического канала.
     pub fn schedule_dwell(
         &mut self,
         timer_now: u16,
@@ -574,7 +835,7 @@ impl EngineCore {
 
     fn process_ckps_capture(&mut self, capture: u16) {
         let _ = self.ckps.on_capture(capture);
-        while let Some(event) = self.ckps.take_planned_ignition_event() {
+        while let Some(event) = self.ckps.take_planned_timer_event() {
             let result = self.enqueue_planned_event(event);
             if result.is_err() {
                 self.ckps.mark_schedule_failed();
@@ -583,7 +844,7 @@ impl EngineCore {
         }
     }
 
-    fn enqueue_planned_event(&mut self, event: PlannedIgnitionEvent) -> Result<(), QueueFull> {
+    fn enqueue_planned_event(&mut self, event: PlannedTimerEvent) -> Result<(), QueueFull> {
         #[cfg(not(target_arch = "avr"))]
         self.ignition_queue.push_after(
             event.timer_now,
@@ -592,6 +853,19 @@ impl EngineCore {
             event.action,
         )?;
         #[cfg(target_arch = "avr")]
+        #[cfg(feature = "fuel_inject")]
+        match event.action {
+            IgnitionAction::InjectionStart => {
+                crate::timing::enqueue_injection(event.timer_now, event.delay_ticks, event.channel)?
+            }
+            _ => crate::timing::enqueue_ignition(
+                event.timer_now,
+                event.delay_ticks,
+                event.channel,
+                event.action,
+            )?,
+        }
+        #[cfg(all(target_arch = "avr", not(feature = "fuel_inject")))]
         crate::timing::enqueue_ignition(
             event.timer_now,
             event.delay_ticks,
@@ -602,7 +876,11 @@ impl EngineCore {
     }
 
     #[cfg(feature = "fuel_inject")]
-    /// Enqueue an injector delay calculated by the injector timing planner.
+    /// Добавляет уже рассчитанное событие начала впрыска в Timer1 очередь.
+    ///
+    /// `timer_now` — исходная временная метка Timer1, `delay_ticks` — задержка до
+    /// COMPB-события в тактах, `channel` — нулевой индекс логического канала.
+    /// Этот низкоуровневый метод не рассчитывает фазу и не управляет выводом.
     pub fn schedule_injection_compare(
         &mut self,
         timer_now: u16,
@@ -952,5 +1230,140 @@ mod tests {
         assert_eq!(event.deadline, 1_997);
         assert_eq!(event.channel, 2);
         assert_eq!(event.action, IgnitionAction::InjectionStart);
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn injection_pulse_reference_adjusts_phase_like_c() {
+        let mut ckps = CkpsState::new(CkpsConfig::default_missing_two());
+        ckps.period_curr = 1_000;
+
+        let mut schedule = InjectionScheduleConfig {
+            phase: 3_200,
+            pulse_width_ticks: 100,
+            pulse_reference: InjectionPulseReference::Begin,
+            base_tdc_cog: 1,
+            channel_count: 1,
+        };
+        ckps.configure_injection_schedule(schedule).unwrap();
+        let begin_angle = ckps.injection_angles[0];
+        ckps.injection_skip_teeth[0] = 3;
+
+        schedule.pulse_reference = InjectionPulseReference::Middle;
+        ckps.configure_injection_schedule(schedule).unwrap();
+        let middle_angle = ckps.injection_angles[0];
+        assert_eq!(ckps.injection_skip_teeth[0], 3);
+
+        schedule.pulse_reference = InjectionPulseReference::End;
+        ckps.configure_injection_schedule(schedule).unwrap();
+        let end_angle = ckps.injection_angles[0];
+
+        assert_eq!(begin_angle, 20_032);
+        assert_eq!(middle_angle, 20_023);
+        assert_eq!(end_angle, 20_013);
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn injection_planner_queues_compb_event_in_two_tooth_window() {
+        let mut engine = EngineCore::new();
+        engine.ckps.config.skip_teeth = 0;
+        engine.ckps.period_prev = 1_000;
+        assert_eq!(
+            engine
+                .ckps
+                .configure_injection_schedule(InjectionScheduleConfig {
+                    phase: (720 * ANGLE_MULTIPLIER - 96) as i16,
+                    pulse_width_ticks: 500,
+                    pulse_reference: InjectionPulseReference::Begin,
+                    base_tdc_cog: 60,
+                    channel_count: 1,
+                }),
+            Ok(())
+        );
+
+        engine.process_ckps_capture(3_000);
+        let mut capture = 3_000;
+        for _ in 0..58 {
+            capture += 1_000;
+            engine.process_ckps_capture(capture);
+        }
+
+        let event = engine.ignition_queue.pop().unwrap();
+        let timing = WheelTiming::new(60).unwrap();
+        let delay = timing.injection_delay(288, 1_000).unwrap();
+        assert_eq!(event.deadline, capture + delay);
+        assert_eq!(event.channel, 0);
+        assert_eq!(event.action, IgnitionAction::InjectionStart);
+        assert!(engine.ignition_queue.is_empty());
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn injection_event_uses_recovered_tooth_timestamp() {
+        let mut engine = EngineCore::new();
+        engine.ckps.config.skip_teeth = 0;
+        engine.ckps.period_prev = 100;
+        engine
+            .ckps
+            .configure_injection_schedule(InjectionScheduleConfig {
+                phase: (720 * ANGLE_MULTIPLIER - 96) as i16,
+                pulse_width_ticks: 50,
+                pulse_reference: InjectionPulseReference::Begin,
+                base_tdc_cog: 60,
+                channel_count: 1,
+            })
+            .unwrap();
+
+        engine.process_ckps_capture(300);
+        let mut capture = 300;
+        for _ in 0..57 {
+            capture += 100;
+            engine.process_ckps_capture(capture);
+        }
+        assert_eq!(engine.ckps.cog, 59);
+
+        capture += 300;
+        engine.process_ckps_capture(capture);
+
+        let event = engine.ignition_queue.pop().unwrap();
+        let delay = WheelTiming::new(60)
+            .unwrap()
+            .injection_delay(288, 100)
+            .unwrap();
+        assert_eq!(event.deadline, (capture - 200) + delay);
+        assert_eq!(event.action, IgnitionAction::InjectionStart);
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn injection_channels_follow_q8_tooth_spacing() {
+        let mut ckps = CkpsState::new(CkpsConfig::default_missing_two());
+        ckps.configure_injection_schedule(InjectionScheduleConfig {
+            phase: 0,
+            pulse_width_ticks: 0,
+            pulse_reference: InjectionPulseReference::Begin,
+            base_tdc_cog: 1,
+            channel_count: 3,
+        })
+        .unwrap();
+
+        assert_eq!(&ckps.injection_angles[..3], &[192, 7_872, 15_552]);
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn injection_midpoint_requires_a_measured_period() {
+        let mut ckps = CkpsState::new(CkpsConfig::default_missing_two());
+        assert_eq!(
+            ckps.configure_injection_schedule(InjectionScheduleConfig {
+                phase: 1_000,
+                pulse_width_ticks: 100,
+                pulse_reference: InjectionPulseReference::Middle,
+                base_tdc_cog: 1,
+                channel_count: 1,
+            }),
+            Err(InjectionScheduleError::PeriodUnavailable)
+        );
     }
 }
