@@ -161,7 +161,10 @@ impl<const N: usize> IgnitionQueue<N> {
 
 #[cfg(target_arch = "avr")]
 mod timer1_compare {
-    use super::{IgnitionAction, IgnitionEvent, IgnitionQueue, QueueFull, compare_register_value};
+    use super::{
+        IgnitionAction, IgnitionEvent, IgnitionQueue, QueueFull, compare_register_value,
+        first_compare_value,
+    };
     use avr_device::interrupt::{Mutex, free};
     use core::cell::{Cell, RefCell};
 
@@ -246,7 +249,9 @@ mod timer1_compare {
             let was_empty = queue.is_empty();
             queue.push_after(timer_now, delay_ticks, channel, action)?;
             if was_empty {
-                arm_compare_a(timer_now.wrapping_add(delay_ticks));
+                let deadline = timer_now.wrapping_add(delay_ticks);
+                let now = timer1().tcnt1().read().bits();
+                arm_compare_a(first_compare_value(now, deadline));
             }
             Ok(())
         })
@@ -269,7 +274,11 @@ mod timer1_compare {
                 channel,
                 action: IgnitionAction::InjectionStart,
             }));
-            arm_compare_b(timer_now.wrapping_add(delay_ticks));
+            let now = timer1().tcnt1().read().bits();
+            arm_compare_b(first_compare_value(
+                now,
+                timer_now.wrapping_add(delay_ticks),
+            ));
             Ok(())
         })
     }
@@ -360,6 +369,15 @@ fn compare_register_value(now: u16, deadline: u16) -> u16 {
         now.wrapping_add(COMPARE_MIN_LEAD)
     } else {
         deadline.wrapping_sub(COMPARE_MIN_LEAD)
+    }
+}
+
+fn first_compare_value(now: u16, deadline: u16) -> u16 {
+    let remaining = deadline.wrapping_sub(now);
+    if remaining <= COMPARE_MIN_LEAD || remaining > COMPARE_LATE_GUARD {
+        now.wrapping_add(COMPARE_MIN_LEAD)
+    } else {
+        deadline
     }
 }
 
@@ -459,6 +477,14 @@ mod tests {
         assert_eq!(compare_register_value(200, 200), 202);
         assert_eq!(compare_register_value(200, 202), 202);
         assert_eq!(compare_register_value(65_530, 5), 3);
+    }
+
+    #[test]
+    fn first_compare_handles_main_loop_lateness_and_wraparound() {
+        assert_eq!(first_compare_value(100, 200), 200);
+        assert_eq!(first_compare_value(200, 201), 202);
+        assert_eq!(first_compare_value(210, 200), 212);
+        assert_eq!(first_compare_value(65_530, 5), 5);
     }
 
     #[test]

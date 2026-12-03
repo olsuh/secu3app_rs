@@ -54,6 +54,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   `-Zbuild-std=core`, `target-cpu=atmega1284p` и AVR-GCC 16.1.0.
 - Исходный Rust `main.rs` сведён к минимальному no_std entry point без фиктивных
   модулей, чтобы заготовка не скрывала незавершённый перенос.
+- Для стандартного CKPS 60-2 добавлены tooth-latch/current-angle tracking и
+  C-derived dwell/spark planning; физические выходы остаются отключёнными, а
+  runtime TDC/dwell configuration пока не подключена.
 
 
 ## 5. Очередь работ
@@ -62,13 +65,13 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 |---|---|---|
 | P0 | Настроить и проверить Rust-toolchain/target для AVR | **Выполнено:** есть воспроизводимая `cargo build --release` и `.elf` для ATmega1284P |
 | P0 | Реализовать Timer2/Watchdog/ADC/CKPS baseline | **Выполнено частично:** 10 ms Timer2, WDT API, sequential ADC snapshot и Timer1 capture FIFO с C-совместимой настройкой таймера собраны в ELF; полный CKPS state/angle algorithm остаётся в работе |
-| P0 | Перенести полный CKPS algorithm и engine state machine | **Выполнено baseline:** sync/missing-tooth state, cog/stroke events и START/IDLE/WORK transitions собраны и проверены на AVR |
+| P0 | Перенести полный CKPS algorithm и engine state machine | **Выполнено для стандартного CKPS 60-2:** sync/missing-tooth state, recovered teeth, tooth-latch/current-angle, planned dwell/spark и START/IDLE/WORK transitions; другие CKP-варианты остаются отдельной работой |
 | P1 | Исправить host тестирование | **Выполнено:** добавлена core library и отключён test harness binary; 3 unit-теста проходят на Windows |
 | P0 | Реализовать virtual 10 ms system timer и watchdog API | Main loop может безопасно выполняться по исходной семантике |
 | P0 | Реализовать ADC и усреднение sensor values | Измерения возвращают ожидаемые scaled значения с snapshot для ISR |
 | P0 | Перенести CKPS/cam synchronization | Есть unit-тесты порогов зубьев и обработка cog/stroke |
 | P0 | Перенести engine state machine в Rust | START/IDLE/WORK получает те же границы и corrections |
-| P1 | Перенести timing, injection и dwell | **В работе:** fixed-point spark/dwell delay, Timer1 COMPA dispatch, feature-gated COMPB injection event и bounded capture/event queues реализованы; C angle-based scheduling и injector planner ещё не перенесены |
+| P1 | Перенести timing, injection и dwell | **В работе:** fixed-point C-derived spark/dwell planning, tooth-latch и Timer1 COMPA dispatch реализованы; runtime schedule configuration и injector phase planner ещё не перенесены |
 | P1 | Перенести EEPROM/flash parameters и tables | Проверены layout, scaling, CRC и write batching |
 | P1 | Перенести UART/protocol и suspended operations | Round-trip protocol тесты и no panic in hot paths |
 | P1 | Перенести actuator control modules | Все feature gates соответствуют Makefile/PIN config |

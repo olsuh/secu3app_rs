@@ -119,6 +119,23 @@ impl CkpsConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IgnitionScheduleConfig {
+    pub tdc_cog: u16,
+    pub channel: u8,
+    pub channel_count: u8,
+    pub dwell_ticks: u16,
+    pub dead_time_ticks: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedIgnitionEvent {
+    pub timer_now: u16,
+    pub delay_ticks: u16,
+    pub channel: u8,
+    pub action: IgnitionAction,
+}
+
 pub struct CkpsState {
     pub config: CkpsConfig,
     pub synchronized: bool,
@@ -130,8 +147,19 @@ pub struct CkpsState {
     pub icr_prev: u16,
     pub stroke_event_pending: bool,
     pub error: bool,
+    pub current_angle: u16,
     pub advance_angle: i16,
+    advance_angle_buffered: i16,
     pub ignition_enabled: bool,
+    ignition_schedule: Option<IgnitionScheduleConfig>,
+    spark_pending: bool,
+    dwell_pending: bool,
+    dwell_blocked: bool,
+    planned_events: [Option<PlannedIgnitionEvent>; 6],
+    planned_head: usize,
+    planned_tail: usize,
+    planned_len: usize,
+    schedule_failed: bool,
 }
 
 impl CkpsState {
@@ -147,8 +175,19 @@ impl CkpsState {
             icr_prev: 0,
             stroke_event_pending: false,
             error: false,
+            current_angle: 0,
             advance_angle: 0,
+            advance_angle_buffered: 0,
             ignition_enabled: true,
+            ignition_schedule: None,
+            spark_pending: false,
+            dwell_pending: false,
+            dwell_blocked: false,
+            planned_events: [None; 6],
+            planned_head: 0,
+            planned_tail: 0,
+            planned_len: 0,
+            schedule_failed: false,
         }
     }
 
@@ -161,8 +200,18 @@ impl CkpsState {
         self.period_prev = 0;
         self.stroke_event_pending = false;
         self.error = false;
+        self.current_angle = 0;
         self.advance_angle = 0;
+        self.advance_angle_buffered = 0;
         self.ignition_enabled = true;
+        self.spark_pending = false;
+        self.dwell_pending = false;
+        self.dwell_blocked = false;
+        self.planned_events = [None; 6];
+        self.planned_head = 0;
+        self.planned_tail = 0;
+        self.planned_len = 0;
+        self.schedule_failed = false;
     }
 
     fn gap_detected(&self) -> bool {
@@ -176,6 +225,14 @@ impl CkpsState {
     }
 
     pub fn on_capture(&mut self, capture: u16) -> bool {
+        if WheelTiming::new(self.config.wheel_teeth).is_none()
+            || u16::from(self.config.missing_teeth) >= self.config.wheel_teeth
+        {
+            self.error = true;
+            self.schedule_failed = true;
+            return false;
+        }
+
         self.period_curr = capture.wrapping_sub(self.icr_prev);
         self.icr_prev = capture;
 
@@ -193,6 +250,13 @@ impl CkpsState {
                     self.cog360 = 1;
                     self.stroke_event_pending = true;
                     self.period_curr = self.period_prev;
+                    self.dwell_pending = self.ignition_schedule.is_some();
+                    self.dwell_blocked = self
+                        .ignition_schedule
+                        .is_some_and(|schedule| schedule.channel_count == 1);
+                    self.process_ckps_tooth(1, capture);
+                    self.cog = 2;
+                    self.cog360 = 2;
                     self.period_prev = self.period_curr;
                     return true;
                 }
@@ -202,29 +266,135 @@ impl CkpsState {
             return false;
         }
 
-        if self.gap_detected() {
-            if self.cog360 != self.config.wheel_teeth.saturating_sub(1) {
+        let gap_detected = self.gap_detected();
+        if gap_detected {
+            let normal_period = self.period_prev;
+            self.period_curr = normal_period;
+            for missing_index in 0..self.config.missing_teeth {
+                let periods_back = u16::from(self.config.missing_teeth - missing_index);
+                let synthetic_capture =
+                    capture.wrapping_sub(normal_period.wrapping_mul(periods_back));
+                self.process_ckps_tooth(self.cog, synthetic_capture);
+                self.cog = self.cog.wrapping_add(1);
+                self.cog360 = self.cog360.wrapping_add(1);
+            }
+
+            if self.cog360 != self.config.wheel_teeth.saturating_add(1) {
                 self.error = true;
             }
             self.cog360 = 1;
-            self.cog = if self.cog >= self.config.wheel_teeth * 2 {
-                1
-            } else {
-                self.cog.wrapping_add(1)
-            };
-            self.period_curr = self.period_prev;
+            let total_cogs = self.config.wheel_teeth.saturating_mul(2);
+            if self.cog == total_cogs.saturating_add(1) {
+                self.cog = 1;
+            }
             self.stroke_event_pending = true;
+        }
+
+        let processed_cog = self.cog;
+        self.process_ckps_tooth(processed_cog, capture);
+        self.cog = self.cog.wrapping_add(1);
+        self.cog360 = self.cog360.wrapping_add(1);
+        if self.config.missing_teeth == 0 && self.cog360 >= self.config.wheel_teeth {
+            self.cog360 = 1;
+            self.stroke_event_pending = true;
+        }
+        self.period_prev = self.period_curr;
+        true
+    }
+
+    fn process_ckps_tooth(&mut self, cog: u16, timer_now: u16) {
+        if self.schedule_failed {
+            return;
+        }
+        let Some(schedule) = self.ignition_schedule else {
+            return;
+        };
+        let Some(wheel_timing) = WheelTiming::new(self.config.wheel_teeth) else {
+            self.schedule_failed = true;
+            return;
+        };
+
+        const START_ANGLE: u32 = 66 * 32;
+        let degrees_per_cog = wheel_timing.degrees_per_tooth();
+        let latch_cogs =
+            (START_ANGLE + u32::from(degrees_per_cog) - 1) / u32::from(degrees_per_cog);
+        let start_angle = (latch_cogs * u32::from(degrees_per_cog)) as u16;
+        let total_cogs = i32::from(self.config.wheel_teeth) * 2;
+        let latch_cog = (i32::from(schedule.tdc_cog) - latch_cogs as i32).rem_euclid(total_cogs);
+        let latch_cog = if latch_cog == 0 {
+            total_cogs as u16
         } else {
-            self.cog = self.cog.wrapping_add(1);
-            self.cog360 = self.cog360.wrapping_add(1);
-            if self.cog360 >= self.config.wheel_teeth {
-                self.cog360 = 1;
-                self.stroke_event_pending = true;
+            latch_cog as u16
+        };
+
+        if cog == latch_cog {
+            self.current_angle = start_angle;
+            self.advance_angle = self.advance_angle_buffered;
+            self.spark_pending = true;
+        }
+
+        let teeth_to_tdc = (i32::from(schedule.tdc_cog) - i32::from(cog)).rem_euclid(total_cogs);
+        let teeth_to_tdc = if teeth_to_tdc == 0 {
+            total_cogs
+        } else {
+            teeth_to_tdc
+        };
+        let angle_to_spark =
+            teeth_to_tdc * i32::from(degrees_per_cog) - i32::from(self.advance_angle);
+
+        if self.dwell_blocked && angle_to_spark > START_ANGLE as i32 {
+            self.dwell_blocked = false;
+        }
+        if self.dwell_pending && !self.dwell_blocked {
+            if let Some(delay_ticks) = wheel_timing.dwell_delay(
+                angle_to_spark,
+                self.period_curr,
+                schedule.dwell_ticks,
+                schedule.dead_time_ticks,
+            ) {
+                self.push_planned_event(PlannedIgnitionEvent {
+                    timer_now,
+                    delay_ticks,
+                    channel: schedule.channel,
+                    action: IgnitionAction::DwellStart,
+                });
+                self.dwell_pending = false;
             }
         }
 
-        self.period_prev = self.period_curr;
-        true
+        if self.spark_pending {
+            let spark_diff = self.current_angle.wrapping_sub(self.advance_angle as u16);
+            if spark_diff <= degrees_per_cog.saturating_mul(2) {
+                if let Some(delay_ticks) = wheel_timing.spark_delay(spark_diff, self.period_curr) {
+                    self.push_planned_event(PlannedIgnitionEvent {
+                        timer_now,
+                        delay_ticks,
+                        channel: schedule.channel,
+                        action: IgnitionAction::Spark,
+                    });
+                    self.spark_pending = false;
+                    self.dwell_pending = true;
+                } else {
+                    self.schedule_failed = true;
+                    self.spark_pending = false;
+                }
+            }
+        }
+
+        self.current_angle = self.current_angle.wrapping_sub(degrees_per_cog);
+    }
+
+    fn push_planned_event(&mut self, event: PlannedIgnitionEvent) {
+        if self.schedule_failed {
+            return;
+        }
+        if self.planned_len == self.planned_events.len() {
+            self.mark_schedule_failed();
+            return;
+        }
+        self.planned_events[self.planned_head] = Some(event);
+        self.planned_head = (self.planned_head + 1) % self.planned_events.len();
+        self.planned_len += 1;
     }
 
     pub fn take_stroke_event(&mut self) -> bool {
@@ -232,11 +402,56 @@ impl CkpsState {
     }
 
     pub fn set_advance_angle(&mut self, angle: i16) {
-        self.advance_angle = angle;
+        self.advance_angle_buffered = angle;
     }
 
     pub fn enable_ignition(&mut self, enabled: bool) {
         self.ignition_enabled = enabled;
+    }
+
+    pub fn configure_ignition_schedule(&mut self, schedule: IgnitionScheduleConfig) -> bool {
+        let total_cogs = self.config.wheel_teeth.saturating_mul(2);
+        if schedule.tdc_cog == 0
+            || schedule.tdc_cog > total_cogs
+            || schedule.channel_count == 0
+            || schedule.channel >= schedule.channel_count
+        {
+            return false;
+        }
+
+        self.ignition_schedule = Some(schedule);
+        self.spark_pending = false;
+        self.dwell_pending = false;
+        self.dwell_blocked = false;
+        self.planned_events = [None; 6];
+        self.planned_head = 0;
+        self.planned_tail = 0;
+        self.planned_len = 0;
+        self.schedule_failed = false;
+        true
+    }
+
+    pub fn take_planned_ignition_event(&mut self) -> Option<PlannedIgnitionEvent> {
+        if self.planned_len == 0 {
+            return None;
+        }
+
+        let event = self.planned_events[self.planned_tail].take();
+        self.planned_tail = (self.planned_tail + 1) % self.planned_events.len();
+        self.planned_len -= 1;
+        event
+    }
+
+    pub const fn schedule_failed(&self) -> bool {
+        self.schedule_failed
+    }
+
+    fn mark_schedule_failed(&mut self) {
+        self.schedule_failed = true;
+        self.planned_events = [None; 6];
+        self.planned_head = 0;
+        self.planned_tail = 0;
+        self.planned_len = 0;
     }
 }
 
@@ -357,6 +572,35 @@ impl EngineCore {
         Ok(Some(delay))
     }
 
+    fn process_ckps_capture(&mut self, capture: u16) {
+        let _ = self.ckps.on_capture(capture);
+        while let Some(event) = self.ckps.take_planned_ignition_event() {
+            let result = self.enqueue_planned_event(event);
+            if result.is_err() {
+                self.ckps.mark_schedule_failed();
+                break;
+            }
+        }
+    }
+
+    fn enqueue_planned_event(&mut self, event: PlannedIgnitionEvent) -> Result<(), QueueFull> {
+        #[cfg(not(target_arch = "avr"))]
+        self.ignition_queue.push_after(
+            event.timer_now,
+            event.delay_ticks,
+            event.channel,
+            event.action,
+        )?;
+        #[cfg(target_arch = "avr")]
+        crate::timing::enqueue_ignition(
+            event.timer_now,
+            event.delay_ticks,
+            event.channel,
+            event.action,
+        )?;
+        Ok(())
+    }
+
     #[cfg(feature = "fuel_inject")]
     /// Enqueue an injector delay calculated by the injector timing planner.
     pub fn schedule_injection_compare(
@@ -393,7 +637,7 @@ impl EngineCore {
 
     #[cfg(target_arch = "avr")]
     pub fn timed_event_overflowed(&self) -> bool {
-        crate::timing::overflowed()
+        crate::timing::overflowed() || self.ckps.schedule_failed()
     }
 
     #[cfg(target_arch = "avr")]
@@ -447,7 +691,7 @@ impl EngineCore {
                 return false;
             };
             self.cog_changed();
-            let _ = self.ckps.on_capture(capture);
+            self.process_ckps_capture(capture);
             true
         }
     }
@@ -500,6 +744,30 @@ fn TIMER1_CAPT() {
 mod tests {
     use super::*;
 
+    fn engine_at_tooth_seven() -> EngineCore {
+        let mut engine = EngineCore::new();
+        engine.ckps.config.skip_teeth = 0;
+        engine.ckps.icr_prev = 350;
+        engine.ckps.period_prev = 1_000;
+        engine.ckps.set_advance_angle(480);
+        assert!(
+            engine
+                .ckps
+                .configure_ignition_schedule(IgnitionScheduleConfig {
+                    tdc_cog: 12,
+                    channel: 0,
+                    channel_count: 2,
+                    dwell_ticks: 100,
+                    dead_time_ticks: 20,
+                })
+        );
+        engine.process_ckps_capture(3_350);
+        for tooth in 1..=6 {
+            engine.process_ckps_capture(3_350 + tooth * 1_000);
+        }
+        engine
+    }
+
     #[test]
     fn capture_queue_preserves_order_and_reports_overflow() {
         let mut captures = CaptureQueue::<2>::new();
@@ -521,7 +789,68 @@ mod tests {
 
         assert!(ckps.on_capture(400));
         assert!(ckps.synchronized);
-        assert_eq!(ckps.cog360, 1);
+        assert_eq!(ckps.cog360, 2);
+    }
+
+    #[test]
+    fn ckps_gap_accounts_for_both_missing_teeth() {
+        let mut ckps = CkpsState::new(CkpsConfig::default_missing_two());
+        ckps.config.skip_teeth = 0;
+        ckps.period_prev = 100;
+        assert!(ckps.on_capture(300));
+        assert_eq!(ckps.cog, 2);
+
+        let mut capture = 300;
+        for _ in 0..57 {
+            capture += 100;
+            assert!(ckps.on_capture(capture));
+        }
+        assert_eq!(ckps.cog, 59);
+        assert_eq!(ckps.cog360, 59);
+
+        capture += 300;
+        assert!(ckps.on_capture(capture));
+        assert!(!ckps.error);
+        assert_eq!(ckps.cog, 62);
+        assert_eq!(ckps.cog360, 2);
+    }
+
+    #[test]
+    fn missing_tooth_recovery_schedules_against_synthetic_tooth_time() {
+        let mut engine = EngineCore::new();
+        engine.ckps.config.skip_teeth = 0;
+        engine.ckps.period_prev = 100;
+        engine.ckps.set_advance_angle(1_920);
+        assert!(
+            engine
+                .ckps
+                .configure_ignition_schedule(IgnitionScheduleConfig {
+                    tdc_cog: 70,
+                    channel: 0,
+                    channel_count: 2,
+                    dwell_ticks: 100,
+                    dead_time_ticks: 20,
+                })
+        );
+
+        engine.process_ckps_capture(300);
+        let mut capture = 300;
+        for _ in 0..57 {
+            capture += 100;
+            engine.process_ckps_capture(capture);
+        }
+        assert_eq!(engine.ckps.cog, 59);
+
+        capture += 300;
+        engine.process_ckps_capture(capture);
+
+        let dwell = engine.ignition_queue.pop().unwrap();
+        let spark = engine.ignition_queue.pop().unwrap();
+        assert_eq!(dwell.action, IgnitionAction::DwellStart);
+        assert_eq!(dwell.deadline, 6_100 + 20);
+        assert_eq!(spark.action, IgnitionAction::Spark);
+        assert_eq!(spark.deadline, 6_100 + 97);
+        assert_eq!(engine.ckps.current_angle, 1_536);
     }
 
     #[test]
@@ -577,6 +906,41 @@ mod tests {
             engine.ignition_queue.pop().unwrap().action,
             IgnitionAction::Spark
         );
+    }
+
+    #[test]
+    fn capture_planner_queues_c_derived_dwell_before_spark() {
+        let mut engine = engine_at_tooth_seven();
+        engine.process_ckps_capture(10_350);
+
+        let timing = WheelTiming::new(60).unwrap();
+        let dwell_delay = timing.dwell_delay(288, 1_000, 100, 20).unwrap();
+        let spark_delay = timing.spark_delay(288, 1_000).unwrap();
+        assert_eq!(engine.ignition_queue.len(), 2);
+        let dwell = engine.ignition_queue.pop().unwrap();
+        let spark = engine.ignition_queue.pop().unwrap();
+        assert_eq!(dwell.action, IgnitionAction::DwellStart);
+        assert_eq!(dwell.deadline, 10_350 + dwell_delay);
+        assert_eq!(spark.action, IgnitionAction::Spark);
+        assert_eq!(spark.deadline, 10_350 + spark_delay);
+    }
+
+    #[test]
+    fn planner_queue_overflow_latches_schedule_failure() {
+        let mut engine = engine_at_tooth_seven();
+        engine
+            .ignition_queue
+            .push_after(10_000, 10, 0, IgnitionAction::Spark)
+            .unwrap();
+        engine
+            .ignition_queue
+            .push_after(10_000, 20, 0, IgnitionAction::Spark)
+            .unwrap();
+
+        engine.process_ckps_capture(10_350);
+
+        assert!(engine.ckps.schedule_failed());
+        assert_eq!(engine.ignition_queue.len(), 3);
     }
 
     #[cfg(feature = "fuel_inject")]
