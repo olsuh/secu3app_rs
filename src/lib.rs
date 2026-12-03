@@ -2,6 +2,7 @@
 #![cfg_attr(target_arch = "avr", feature(abi_avr_interrupt))]
 
 pub mod engine_core;
+pub mod parameter_store;
 pub mod timing;
 
 #[cfg(target_arch = "avr")]
