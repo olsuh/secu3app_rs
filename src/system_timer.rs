@@ -1,4 +1,4 @@
-use avr_device::interrupt::{free, Mutex};
+use avr_device::interrupt::{Mutex, free};
 use core::cell::Cell;
 
 const TIMER2_PRESCALER_128: u8 = 0x05;

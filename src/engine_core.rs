@@ -12,7 +12,11 @@ pub struct TimerContext {
 #[cfg(not(target_arch = "avr"))]
 impl TimerContext {
     pub const fn stopped() -> Self {
-        Self { start: 0, time: 0, fired: false }
+        Self {
+            start: 0,
+            time: 0,
+            fired: false,
+        }
     }
     pub fn set(&mut self, ticks: u16) {
         self.start = 0;
@@ -25,9 +29,11 @@ impl TimerContext {
 }
 
 #[cfg(target_arch = "avr")]
-use avr_device::interrupt::{free, Mutex};
+use avr_device::interrupt::{Mutex, free};
 #[cfg(target_arch = "avr")]
 use core::cell::Cell;
+
+use crate::timing::{IgnitionAction, IgnitionQueue, QueueFull, WheelTiming};
 
 #[cfg(target_arch = "avr")]
 static COG_EVENTS: Mutex<Cell<u16>> = Mutex::new(Cell::new(0));
@@ -109,8 +115,8 @@ impl CkpsState {
             return false;
         }
         let barrier = (u32::from(self.period_prev)
-            .saturating_mul(u32::from(self.config.missing_threshold_factor)) >> 8)
-            as u16;
+            .saturating_mul(u32::from(self.config.missing_threshold_factor))
+            >> 8) as u16;
         self.period_curr > barrier
     }
 
@@ -191,6 +197,7 @@ pub struct EngineCore {
     pub rpm: u16,
     pub throttle_open: bool,
     pub cog_changed_pending: bool,
+    pub ignition_queue: IgnitionQueue<3>,
 }
 
 impl EngineCore {
@@ -207,6 +214,7 @@ impl EngineCore {
             rpm: 0,
             throttle_open: false,
             cog_changed_pending: false,
+            ignition_queue: IgnitionQueue::new(),
         }
     }
 
@@ -242,6 +250,46 @@ impl EngineCore {
         }
     }
 
+    pub fn schedule_spark(
+        &mut self,
+        timer_now: u16,
+        angle_to_spark: u16,
+        period_ticks: u16,
+        channel: u8,
+    ) -> Result<Option<u16>, QueueFull> {
+        let Some(timing) = WheelTiming::new(self.ckps.config.wheel_teeth) else {
+            return Ok(None);
+        };
+        let Some(delay) = timing.spark_delay(angle_to_spark, period_ticks) else {
+            return Ok(None);
+        };
+        self.ignition_queue
+            .push_after(timer_now, delay, channel, IgnitionAction::Spark)?;
+        Ok(Some(delay))
+    }
+
+    pub fn schedule_dwell(
+        &mut self,
+        timer_now: u16,
+        angle_to_spark: i32,
+        period_ticks: u16,
+        dwell_ticks: u16,
+        dead_time_ticks: u16,
+        channel: u8,
+    ) -> Result<Option<u16>, QueueFull> {
+        let Some(timing) = WheelTiming::new(self.ckps.config.wheel_teeth) else {
+            return Ok(None);
+        };
+        let Some(delay) =
+            timing.dwell_delay(angle_to_spark, period_ticks, dwell_ticks, dead_time_ticks)
+        else {
+            return Ok(None);
+        };
+        self.ignition_queue
+            .push_after(timer_now, delay, channel, IgnitionAction::DwellStart)?;
+        Ok(Some(delay))
+    }
+
     pub fn rotation_stopped(&mut self) -> bool {
         self.rotation_timeout.is_fired()
     }
@@ -252,6 +300,7 @@ impl EngineCore {
         self.cog360 = 0;
         self.rotation_timeout.set(20);
         self.ckps.reset();
+        self.ignition_queue.clear();
     }
 
     pub fn poll_cog_changed(&mut self) -> bool {
@@ -262,24 +311,24 @@ impl EngineCore {
 
         #[cfg(target_arch = "avr")]
         {
-        let pending = free(|cs| {
-            let events = COG_EVENTS.borrow(cs);
-            let pending = events.get();
-            if pending != 0 {
-                events.set(pending - 1);
+            let pending = free(|cs| {
+                let events = COG_EVENTS.borrow(cs);
+                let pending = events.get();
+                if pending != 0 {
+                    events.set(pending - 1);
+                }
+                pending != 0
+            });
+            if pending {
+                self.cog_changed();
+                unsafe {
+                    let low = core::ptr::read_volatile(0x86 as *const u8) as u16;
+                    let high = core::ptr::read_volatile(0x87 as *const u8) as u16;
+                    let capture = low | (high << 8);
+                    let _ = self.ckps.on_capture(capture);
+                }
             }
-            pending != 0
-        });
-        if pending {
-            self.cog_changed();
-            unsafe {
-                let low = core::ptr::read_volatile(0x86 as *const u8) as u16;
-                let high = core::ptr::read_volatile(0x87 as *const u8) as u16;
-                let capture = low | (high << 8);
-                let _ = self.ckps.on_capture(capture);
-            }
-        }
-        pending
+            pending
         }
     }
 }
@@ -339,11 +388,36 @@ mod tests {
         let mut engine = EngineCore::new();
         engine.mode = EngineMode::Work;
         engine.ckps.synchronized = true;
+        engine
+            .ignition_queue
+            .push_after(100, 25, 0, IgnitionAction::Spark)
+            .unwrap();
 
         engine.engine_stopped();
 
         assert_eq!(engine.mode, EngineMode::Start);
         assert_eq!(engine.cog, 0);
         assert!(!engine.ckps.synchronized);
+        assert!(engine.ignition_queue.is_empty());
+    }
+
+    #[test]
+    fn engine_schedules_spark_and_dwell_events() {
+        let mut engine = EngineCore::new();
+        assert_eq!(
+            engine.schedule_dwell(1_000, 192, 1_000, 100, 20, 0),
+            Ok(Some(899))
+        );
+        assert_eq!(engine.schedule_spark(1_000, 192, 1_000, 0), Ok(Some(997)));
+
+        assert_eq!(engine.ignition_queue.len(), 2);
+        assert_eq!(
+            engine.ignition_queue.pop().unwrap().action,
+            IgnitionAction::DwellStart
+        );
+        assert_eq!(
+            engine.ignition_queue.pop().unwrap().action,
+            IgnitionAction::Spark
+        );
     }
 }

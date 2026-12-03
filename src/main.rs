@@ -6,12 +6,10 @@
 
 use panic_halt as _;
 
-mod engine_core;
 mod sensor_snapshot;
-mod system_timer;
 mod watchdog;
 
-use engine_core::EngineCore;
+use secu3app_core::engine_core::{EngineCore, EngineMode, init_ckps_capture};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> ! {
@@ -20,9 +18,9 @@ pub extern "C" fn main() -> ! {
     let _ = dp;
 
     watchdog::turn_off();
-    system_timer::init();
+    secu3app_core::system_timer::init();
     sensor_snapshot::init();
-    engine_core::init_ckps_capture();
+    init_ckps_capture();
     watchdog::start_32ms();
 
     unsafe {
@@ -44,7 +42,9 @@ pub extern "C" fn main() -> ! {
         engine.throttle_open = sensors.tps > 32;
         engine.update_state_machine();
         engine.ckps.set_advance_angle(0);
-        engine.ckps.enable_ignition(engine.mode != engine_core::EngineMode::Start || sensors.voltage > 0);
+        engine
+            .ckps
+            .enable_ignition(engine.mode != EngineMode::Start || sensors.voltage > 0);
         let _ = engine.take_stroke_event();
         let _ = engine.ckps.take_stroke_event();
     }

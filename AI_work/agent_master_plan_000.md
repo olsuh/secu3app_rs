@@ -68,7 +68,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P0 | Реализовать ADC и усреднение sensor values | Измерения возвращают ожидаемые scaled значения с snapshot для ISR |
 | P0 | Перенести CKPS/cam synchronization | Есть unit-тесты порогов зубьев и обработка cog/stroke |
 | P0 | Перенести engine state machine в Rust | START/IDLE/WORK получает те же границы и corrections |
-| P1 | Перенести timing, injection и dwell | Испытывается на reference tables и на C data test vectors |
+| P1 | Перенести timing, injection и dwell | **В работе:** fixed-point spark/dwell delay и bounded ignition queue реализованы и протестированы; injection compare и hardware Timer1 output ещё не перенесены |
 | P1 | Перенести EEPROM/flash parameters и tables | Проверены layout, scaling, CRC и write batching |
 | P1 | Перенести UART/protocol и suspended operations | Round-trip protocol тесты и no panic in hot paths |
 | P1 | Перенести actuator control modules | Все feature gates соответствуют Makefile/PIN config |
