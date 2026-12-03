@@ -17,7 +17,7 @@ opt-level = 1
 debug = true
 panic = "abort"
 
-[dependencies]
+[target.'cfg(target_arch = "avr")'.dependencies]
 # AVR device support
 avr-device = { version = "0.9", features = ["atmega1284p", "rt"] }
 panic-halt = "1.0"

@@ -111,10 +111,17 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 ```powershell
 Set-Location C:\Git\Rust\secu3\secu3app_rs
 cargo build --release
+cargo test --lib --target x86_64-pc-windows-msvc
+cargo build-avr
 ```
 
-Результат: ELF `target\avr-none\release\secu3app_rs.elf`,
-формат `elf32-avr`, архитектура `avr:51`, размер text 148 байт.
+`cargo build` и тесты используют host target. Для прошивки применяйте alias
+`cargo build-avr`, который задаёт `avr-none` и `-Zbuild-std=core`.
+Не запускайте голый `cargo build --target avr-none`: target не имеет готовой
+`core` библиотеки и требует сборки sysroot из `rust-src`.
+
+Результат AVR baseline: ELF `target\avr-none\release\secu3app_rs.elf`,
+формат `elf32-avr`, архитектура `avr:51`.
 
 Полная AVR-сборка должна добавить и проверить цель AVR, например
 `rustup target add avr-unknown-gnu-atmega1284p` только после подтверждения
