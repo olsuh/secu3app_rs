@@ -60,6 +60,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - При возможности `fuel_inject` добавлены расчёт фазы по каналам и планирование
   начала импульса через Timer1 COMPB. Физические выходы форсунок отключены,
   параметры впрыска пока не загружаются.
+- Добавлена проверяемая модель параметров CKPS/впрыска, соответствующая
+  используемым полям C `params_t`; преобразование не подключает EEPROM,
+  не задаёт калибровки и не активирует расписания автоматически.
 
 
 ## 5. Очередь работ
@@ -74,7 +77,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P0 | Реализовать ADC и усреднение sensor values | Измерения возвращают ожидаемые scaled значения с snapshot для ISR |
 | P0 | Перенести CKPS/cam synchronization | Есть unit-тесты порогов зубьев и обработка cog/stroke |
 | P0 | Перенести engine state machine в Rust | START/IDLE/WORK получает те же границы и corrections |
-| P1 | Перенести timing, injection и dwell | **В работе:** целочисленное планирование искры, накопления катушки и фазы впрыска с Timer1 COMPA/COMPB реализовано; загрузка настроек и физические выходы не подключены |
+| P1 | Перенести timing, injection и dwell | **В работе:** планирование COMPA/COMPB и валидируемое преобразование подмножества C-параметров реализованы; загрузка EEPROM/runtime-настроек и физические выходы не подключены |
 | P1 | Перенести EEPROM/flash parameters и tables | Проверены layout, scaling, CRC и write batching |
 | P1 | Перенести UART/protocol и suspended operations | Round-trip protocol тесты и no panic in hot paths |
 | P1 | Перенести actuator control modules | Все feature gates соответствуют Makefile/PIN config |

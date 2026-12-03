@@ -42,11 +42,13 @@ use crate::timing::IgnitionQueue;
 use crate::timing::{ANGLE_MULTIPLIER, IgnitionAction, QueueFull, WheelTiming};
 
 #[cfg(feature = "fuel_inject")]
-/// Максимум каналов совпадает с `IGN_CHANNELS_MAX` в исходном CKPS алгоритме.
-const MAX_INJECTION_CHANNELS: usize = 8;
+const MAX_INJECTION_CHANNELS: usize = MAX_CKPS_CHANNELS as usize;
 
 #[cfg(feature = "fuel_inject")]
 const FULL_CYCLE_ANGLE: i32 = 720 * ANGLE_MULTIPLIER as i32;
+
+/// Максимум логических каналов совпадает с `IGN_CHANNELS_MAX` в исходном CKPS.
+const MAX_CKPS_CHANNELS: u8 = 8;
 
 #[cfg(feature = "fuel_inject")]
 /// Число зубьев, на которое исходный алгоритм запрещает повторный захват канала.
@@ -111,7 +113,7 @@ pub enum EngineMode {
     Work,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CkpsConfig {
     /// Число позиций зубьев на оборот, включая отсутствующие зубья.
     /// Для стандартного колеса 60-2 значение равно 60.
@@ -134,6 +136,192 @@ impl CkpsConfig {
             missing_threshold_factor: 640,
         }
     }
+}
+
+/// Ошибка проверки параметров синхронизации, прочитанных из конфигурации.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CkpsParameterError {
+    /// Число позиций колеса не поддерживается расчётной геометрией.
+    UnsupportedWheelGeometry,
+    /// Число отсутствующих зубьев не меньше числа позиций колеса.
+    MissingTeethOutOfRange,
+    /// Количество каналов должно быть в диапазоне от 1 до 8.
+    ChannelCountOutOfRange,
+    /// Базовый зуб ВМТ выходит за границы цикла 720°.
+    BaseTdcCogOutOfRange,
+    /// Индекс канала отсутствует в заданном количестве каналов.
+    ChannelIndexOutOfRange,
+    #[cfg(feature = "fuel_inject")]
+    /// Низшая/старшая тетрада параметра не содержит режим 0, 1 или 2.
+    InvalidInjectionAngleMode,
+    #[cfg(feature = "fuel_inject")]
+    /// Перевод параметра фазы из масштаба ×16 в ×32 выходит за диапазон i16.
+    InjectionPhaseOutOfRange,
+}
+
+/// Подмножество параметров `params_t` и настроек декодера CKPS, нужное планировщикам.
+///
+/// Это модель уже прочитанных параметров, а не EEPROM-структура: порядок полей
+/// и двоичный формат C здесь не воспроизводятся.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CkpsParameterSettings {
+    /// `ckps_cogs_num`: число позиций зубьев на оборот, включая пропуски.
+    pub wheel_teeth: u8,
+    /// `ckps_miss_num`: число отсутствующих зубьев на колесе.
+    pub missing_teeth: u8,
+    /// Число начальных захватов до поиска опорного пропуска.
+    pub skip_teeth: u16,
+    /// `ckps_mttf`: множитель порога пропуска в формате Q8; 640 означает 2,5.
+    pub missing_threshold_factor: u16,
+    /// `ckps_engine_cyl`: число логических каналов двигателя (от 1 до 8).
+    pub channel_count: u8,
+    /// `ckps_cogs_btdc`: базовый номер зуба ВМТ; ноль нормализуется в конец цикла.
+    pub base_tdc_cog: u8,
+    #[cfg(feature = "fuel_inject")]
+    /// `inj_timing[2]`: углы для работы на бензине и газе, градусы коленвала ×16.
+    pub injection_timing_running_x16: [i16; 2],
+    #[cfg(feature = "fuel_inject")]
+    /// `inj_timing_crk[2]`: углы при прокрутке, бензин/газ, градусы ×16.
+    pub injection_timing_cranking_x16: [i16; 2],
+    #[cfg(feature = "fuel_inject")]
+    /// `inj_anglespec`: режим точки импульса, младшая тетрада — бензин,
+    /// старшая — газ; допустимы значения 0 (начало), 1 (середина), 2 (конец).
+    pub injection_angle_spec: u8,
+}
+
+impl CkpsParameterSettings {
+    /// Проверяет геометрию и переводит её в конфигурацию декодера CKPS.
+    pub fn ckps_config(&self) -> Result<CkpsConfig, CkpsParameterError> {
+        let wheel_teeth = u16::from(self.wheel_teeth);
+        if WheelTiming::new(wheel_teeth).is_none() {
+            return Err(CkpsParameterError::UnsupportedWheelGeometry);
+        }
+        if u16::from(self.missing_teeth) >= wheel_teeth {
+            return Err(CkpsParameterError::MissingTeethOutOfRange);
+        }
+        Ok(CkpsConfig {
+            wheel_teeth,
+            missing_teeth: self.missing_teeth,
+            skip_teeth: self.skip_teeth,
+            missing_threshold_factor: self.missing_threshold_factor,
+        })
+    }
+
+    fn checked_channel_layout(&self) -> Result<(WheelTiming, u16, u16, u32), CkpsParameterError> {
+        let config = self.ckps_config()?;
+        if self.channel_count == 0 || self.channel_count > MAX_CKPS_CHANNELS {
+            return Err(CkpsParameterError::ChannelCountOutOfRange);
+        }
+        let total_cogs = config.wheel_teeth.saturating_mul(2);
+        if u16::from(self.base_tdc_cog) > total_cogs {
+            return Err(CkpsParameterError::BaseTdcCogOutOfRange);
+        }
+        let timing = WheelTiming::new(config.wheel_teeth)
+            .ok_or(CkpsParameterError::UnsupportedWheelGeometry)?;
+        let base_tdc_cog = timing.normalize_tooth(i32::from(self.base_tdc_cog));
+        let cogs_per_channel_q8 = (u32::from(total_cogs) << 8) / u32::from(self.channel_count);
+        Ok((timing, total_cogs, base_tdc_cog, cogs_per_channel_q8))
+    }
+
+    /// Строит расписание зажигания для одного логического канала.
+    ///
+    /// `channel` — индекс от нуля; `dwell_ticks` и `dead_time_ticks` — длительности
+    /// в тактах Timer1. TDC канала вычисляется по дробному шагу Q8 исходного C.
+    pub fn ignition_schedule_for_channel(
+        &self,
+        channel: u8,
+        dwell_ticks: u16,
+        dead_time_ticks: u16,
+    ) -> Result<IgnitionScheduleConfig, CkpsParameterError> {
+        let (timing, _, base_tdc_cog, cogs_per_channel_q8) = self.checked_channel_layout()?;
+        if channel >= self.channel_count {
+            return Err(CkpsParameterError::ChannelIndexOutOfRange);
+        }
+        let channel_offset = ((u32::from(channel) * cogs_per_channel_q8) >> 8) as i32;
+        let tdc_cog = timing.normalize_tooth(i32::from(base_tdc_cog) + channel_offset);
+        Ok(IgnitionScheduleConfig {
+            tdc_cog,
+            channel,
+            channel_count: self.channel_count,
+            dwell_ticks,
+            dead_time_ticks,
+        })
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    /// Строит расписание впрыска из соответствующей пары C-параметров.
+    ///
+    /// `fuel` выбирает бензиновую/газовую пару; `operation` выбирает углы для
+    /// прокрутки или установившейся работы; `pulse_width_ticks` — текущая
+    /// длительность импульса Timer1, вычисленная топливным регулятором.
+    pub fn injection_schedule(
+        &self,
+        fuel: InjectionFuel,
+        operation: InjectionOperation,
+        pulse_width_ticks: u16,
+    ) -> Result<InjectionScheduleConfig, CkpsParameterError> {
+        let (_, _, base_tdc_cog, _) = self.checked_channel_layout()?;
+        let raw_phase_x16 = match operation {
+            InjectionOperation::Cranking => self.injection_timing_cranking_x16[fuel.index()],
+            InjectionOperation::Running => self.injection_timing_running_x16[fuel.index()],
+        };
+        let full_cycle_x16 = (720 * ANGLE_MULTIPLIER / 2) as i16;
+        let wrapped_phase_x16 = if raw_phase_x16 > full_cycle_x16 {
+            raw_phase_x16 - full_cycle_x16
+        } else {
+            raw_phase_x16
+        };
+        let phase = wrapped_phase_x16
+            .checked_mul(2)
+            .ok_or(CkpsParameterError::InjectionPhaseOutOfRange)?;
+
+        let mode_shift = fuel.index() * 4;
+        let mode = (self.injection_angle_spec >> mode_shift) & 0x0f;
+        let pulse_reference = match mode {
+            0 => InjectionPulseReference::Begin,
+            1 => InjectionPulseReference::Middle,
+            2 => InjectionPulseReference::End,
+            _ => return Err(CkpsParameterError::InvalidInjectionAngleMode),
+        };
+
+        Ok(InjectionScheduleConfig {
+            phase,
+            pulse_width_ticks,
+            pulse_reference,
+            base_tdc_cog,
+            channel_count: self.channel_count,
+        })
+    }
+}
+
+#[cfg(feature = "fuel_inject")]
+/// Выбор набора топливных углов из C-массивов `inj_timing[2]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InjectionFuel {
+    /// Нулевой индекс C-массива — бензин.
+    Petrol,
+    /// Первый индекс C-массива — газ.
+    Gas,
+}
+
+#[cfg(feature = "fuel_inject")]
+impl InjectionFuel {
+    const fn index(self) -> usize {
+        match self {
+            Self::Petrol => 0,
+            Self::Gas => 1,
+        }
+    }
+}
+
+#[cfg(feature = "fuel_inject")]
+/// Выбор набора углов для прокрутки или обычной работы двигателя.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InjectionOperation {
+    /// Использовать C-параметр `inj_timing_crk`.
+    Cranking,
+    /// Использовать C-параметр `inj_timing`.
+    Running,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1022,6 +1210,23 @@ fn TIMER1_CAPT() {
 mod tests {
     use super::*;
 
+    fn ckps_parameter_settings() -> CkpsParameterSettings {
+        CkpsParameterSettings {
+            wheel_teeth: 60,
+            missing_teeth: 2,
+            skip_teeth: 12,
+            missing_threshold_factor: 640,
+            channel_count: 4,
+            base_tdc_cog: 5,
+            #[cfg(feature = "fuel_inject")]
+            injection_timing_running_x16: [1_600, 12_800],
+            #[cfg(feature = "fuel_inject")]
+            injection_timing_cranking_x16: [3_200, 6_400],
+            #[cfg(feature = "fuel_inject")]
+            injection_angle_spec: 0x21,
+        }
+    }
+
     fn engine_at_tooth_seven() -> EngineCore {
         let mut engine = EngineCore::new();
         engine.ckps.config.skip_teeth = 0;
@@ -1044,6 +1249,110 @@ mod tests {
             engine.process_ckps_capture(3_350 + tooth * 1_000);
         }
         engine
+    }
+
+    #[test]
+    fn c_parameter_settings_validate_and_map_ckps_geometry() {
+        let settings = ckps_parameter_settings();
+        assert_eq!(
+            settings.ckps_config(),
+            Ok(CkpsConfig {
+                wheel_teeth: 60,
+                missing_teeth: 2,
+                skip_teeth: 12,
+                missing_threshold_factor: 640,
+            })
+        );
+
+        let mut invalid = settings;
+        invalid.missing_teeth = 60;
+        assert_eq!(
+            invalid.ckps_config(),
+            Err(CkpsParameterError::MissingTeethOutOfRange)
+        );
+
+        invalid = settings;
+        invalid.wheel_teeth = 15;
+        assert_eq!(
+            invalid.ckps_config(),
+            Err(CkpsParameterError::UnsupportedWheelGeometry)
+        );
+    }
+
+    #[test]
+    fn c_parameter_settings_distribute_ignition_tdc_by_q8_channel() {
+        let settings = ckps_parameter_settings();
+        let channel = settings.ignition_schedule_for_channel(2, 500, 25).unwrap();
+        assert_eq!(channel.tdc_cog, 65);
+        assert_eq!(channel.channel, 2);
+        assert_eq!(channel.channel_count, 4);
+        assert_eq!(channel.dwell_ticks, 500);
+        assert_eq!(channel.dead_time_ticks, 25);
+
+        assert_eq!(
+            settings.ignition_schedule_for_channel(4, 500, 25),
+            Err(CkpsParameterError::ChannelIndexOutOfRange)
+        );
+
+        let mut zero_base = settings;
+        zero_base.base_tdc_cog = 0;
+        assert_eq!(
+            zero_base
+                .ignition_schedule_for_channel(0, 500, 25)
+                .unwrap()
+                .tdc_cog,
+            120
+        );
+
+        let mut zero_channels = settings;
+        zero_channels.channel_count = 0;
+        assert_eq!(
+            zero_channels.ignition_schedule_for_channel(0, 500, 25),
+            Err(CkpsParameterError::ChannelCountOutOfRange)
+        );
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn c_parameter_settings_convert_injection_phase_and_reference() {
+        let settings = ckps_parameter_settings();
+        let petrol = settings
+            .injection_schedule(InjectionFuel::Petrol, InjectionOperation::Running, 300)
+            .unwrap();
+        assert_eq!(petrol.phase, 3_200);
+        assert_eq!(petrol.pulse_reference, InjectionPulseReference::Middle);
+        assert_eq!(petrol.pulse_width_ticks, 300);
+        assert_eq!(petrol.base_tdc_cog, 5);
+        assert_eq!(petrol.channel_count, 4);
+
+        let gas = settings
+            .injection_schedule(InjectionFuel::Gas, InjectionOperation::Running, 300)
+            .unwrap();
+        assert_eq!(gas.phase, 2_560);
+        assert_eq!(gas.pulse_reference, InjectionPulseReference::End);
+
+        let cranking = settings
+            .injection_schedule(InjectionFuel::Gas, InjectionOperation::Cranking, 300)
+            .unwrap();
+        assert_eq!(cranking.phase, 12_800);
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn c_parameter_settings_reject_invalid_injection_mode_and_phase() {
+        let mut settings = ckps_parameter_settings();
+        settings.injection_angle_spec = 0x03;
+        assert_eq!(
+            settings.injection_schedule(InjectionFuel::Petrol, InjectionOperation::Running, 100),
+            Err(CkpsParameterError::InvalidInjectionAngleMode)
+        );
+
+        settings.injection_angle_spec = 0;
+        settings.injection_timing_running_x16[0] = i16::MAX;
+        assert_eq!(
+            settings.injection_schedule(InjectionFuel::Petrol, InjectionOperation::Running, 100),
+            Err(CkpsParameterError::InjectionPhaseOutOfRange)
+        );
     }
 
     #[test]
