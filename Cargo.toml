@@ -19,7 +19,7 @@ panic = "abort"
 
 [dependencies]
 # AVR device support
-avr-device = { version = "0.9", features = ["atmega1284p"] }
+avr-device = { version = "0.9", features = ["atmega1284p", "rt"] }
 panic-halt = "1.0"
 
 # Embedded HAL traits

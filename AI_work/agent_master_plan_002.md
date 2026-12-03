@@ -40,7 +40,7 @@ cargo build --release
 
 ## Следующий шаг
 
-P0 core implementation:
+P0 core implementation в работе:
 
 1. Реализовать virtual system timer на Timer2 с 10 ms tick.
 2. Реализовать watchdog turn-off/start/reset.

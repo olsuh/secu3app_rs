@@ -50,6 +50,7 @@ checksum = "3354d3534b5704c6ae2434c07350f6ee3ec4f07c73d09fe083eb4b3b2eb69dfd"
 dependencies = [
  "anyhow",
  "atdf2svd",
+ "avr-device-macros",
  "bare-metal",
  "cfg-if",
  "critical-section",
@@ -60,6 +61,17 @@ dependencies = [
  "syn 2.0.119",
  "vcell",
  "yaml-rust2",
+]
+
+[[package]]
+name = "avr-device-macros"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3835140c7375660dffc55f3dadb6f98ff7f0db5e5ca4f53d613d3badaf19e26f"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -824,6 +836,17 @@ dependencies = [
  "svd-rs",
  "thiserror 1.0.69",
  "yaml-rust2",
+]
+
+[[package]]
+name = "syn"
+version = "1.0.109"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
 ]
 
 [[package]]

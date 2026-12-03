@@ -61,6 +61,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | приоритет | задача | критерий готовности |
 |---|---|---|
 | P0 | Настроить и проверить Rust-toolchain/target для AVR | **Выполнено:** есть воспроизводимая `cargo build --release` и `.elf` для ATmega1284P |
+| P0 | Реализовать Timer2/Watchdog/ADC/CKPS baseline | **Выполнено частично:** 10 ms Timer2, WDT API, sequential ADC snapshot и Timer1 capture handler собраны в ELF |
 | P0 | Реализовать virtual 10 ms system timer и watchdog API | Main loop может безопасно выполняться по исходной семантике |
 | P0 | Реализовать ADC и усреднение sensor values | Измерения возвращают ожидаемые scaled значения с snapshot для ISR |
 | P0 | Перенести CKPS/cam synchronization | Есть unit-тесты порогов зубьев и обработка cog/stroke |
