@@ -1,0 +1,16 @@
+[build]
+target = "avr-none"
+
+[target.avr-none]
+linker = "C:/Users/olsuh/AppData/Local/Microsoft/WinGet/Packages/ZakKemble.avr-gcc_Microsoft.Winget.Source_8wekyb3d8bbwe/avr-gcc-16.1.0-x64-windows/bin/avr-gcc.exe"
+rustflags = [
+  "-C",
+  "target-cpu=atmega1284p",
+  "-C",
+  "link-arg=-mmcu=atmega1284p",
+  "-C",
+  "link-arg=-Wl,--gc-sections",
+]
+
+[unstable]
+build-std = ["core"]

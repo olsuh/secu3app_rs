@@ -50,6 +50,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   временно ограничена подтверждённым `avr-device = 0.9`, без speculative HAL API.
 - Хостовая smoke-проверка `cargo check` проходит с feature `atmega1284p`;
   реальная AVR link/build verification ещё не выполнена.
+- P0 toolchain baseline выполнен: nightly использует `avr-none`,
+  `-Zbuild-std=core`, `target-cpu=atmega1284p` и AVR-GCC 16.1.0.
 - Исходный Rust `main.rs` сведён к минимальному no_std entry point без фиктивных
   модулей, чтобы заготовка не скрывала незавершённый перенос.
 
@@ -58,7 +60,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 
 | приоритет | задача | критерий готовности |
 |---|---|---|
-| P0 | Настроить и проверить Rust-toolchain/target для AVR | Есть воспроизводимая команда сборки и `.elf` для ATmega1284P |
+| P0 | Настроить и проверить Rust-toolchain/target для AVR | **Выполнено:** есть воспроизводимая `cargo build --release` и `.elf` для ATmega1284P |
 | P0 | Реализовать virtual 10 ms system timer и watchdog API | Main loop может безопасно выполняться по исходной семантике |
 | P0 | Реализовать ADC и усреднение sensor values | Измерения возвращают ожидаемые scaled значения с snapshot для ISR |
 | P0 | Перенести CKPS/cam synchronization | Есть unit-тесты порогов зубьев и обработка cog/stroke |
@@ -105,8 +107,11 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 
 ```powershell
 Set-Location C:\Git\Rust\secu3\secu3app_rs
-cargo check
+cargo build --release
 ```
+
+Результат: ELF `target\avr-none\release\secu3app_rs.elf`,
+формат `elf32-avr`, архитектура `avr:51`, размер text 148 байт.
 
 Полная AVR-сборка должна добавить и проверить цель AVR, например
 `rustup target add avr-unknown-gnu-atmega1284p` только после подтверждения
