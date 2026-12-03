@@ -70,3 +70,12 @@ hall_output = []
 # Memory layout configuration
 [package.metadata]
 avr = { mcu = "atmega1284p" }
+
+[lib]
+name = "secu3app_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "secu3app_rs"
+path = "src/main.rs"
+test = false

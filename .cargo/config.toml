@@ -12,5 +12,3 @@ rustflags = [
   "link-arg=-Wl,--gc-sections",
 ]
 
-[unstable]
-build-std = ["core"]

@@ -1,10 +1,38 @@
+#[cfg(target_arch = "avr")]
 use crate::system_timer::TimerContext;
+
+#[cfg(not(target_arch = "avr"))]
+#[derive(Clone, Copy, Default)]
+pub struct TimerContext {
+    pub start: u16,
+    pub time: u16,
+    pub fired: bool,
+}
+
+#[cfg(not(target_arch = "avr"))]
+impl TimerContext {
+    pub const fn stopped() -> Self {
+        Self { start: 0, time: 0, fired: false }
+    }
+    pub fn set(&mut self, ticks: u16) {
+        self.start = 0;
+        self.time = ticks;
+        self.fired = false;
+    }
+    pub fn is_fired(&mut self) -> bool {
+        self.fired
+    }
+}
+
+#[cfg(target_arch = "avr")]
 use avr_device::interrupt::{free, Mutex};
+#[cfg(target_arch = "avr")]
 use core::cell::Cell;
 
+#[cfg(target_arch = "avr")]
 static COG_EVENTS: Mutex<Cell<u16>> = Mutex::new(Cell::new(0));
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineMode {
     Start,
     Idle,
@@ -227,6 +255,13 @@ impl EngineCore {
     }
 
     pub fn poll_cog_changed(&mut self) -> bool {
+        #[cfg(not(target_arch = "avr"))]
+        {
+            false
+        }
+
+        #[cfg(target_arch = "avr")]
+        {
         let pending = free(|cs| {
             let events = COG_EVENTS.borrow(cs);
             let pending = events.get();
@@ -245,9 +280,11 @@ impl EngineCore {
             }
         }
         pending
+        }
     }
 }
 
+#[cfg(target_arch = "avr")]
 pub fn init_ckps_capture() {
     unsafe {
         core::ptr::write_volatile(0x81 as *mut u8, (1 << 6) | 1);
@@ -255,10 +292,58 @@ pub fn init_ckps_capture() {
     }
 }
 
+#[cfg(target_arch = "avr")]
 #[avr_device::interrupt(atmega1284p)]
 fn TIMER1_CAPT() {
     free(|cs| {
         let events = COG_EVENTS.borrow(cs);
         events.set(events.get().wrapping_add(1));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ckps_missing_tooth_sync_and_reset() {
+        let mut ckps = CkpsState::new(CkpsConfig::default_missing_two());
+        ckps.config.skip_teeth = 12;
+        ckps.cog = 12;
+        ckps.period_prev = 50;
+
+        assert!(ckps.on_capture(400));
+        assert!(ckps.synchronized);
+        assert_eq!(ckps.cog360, 1);
+    }
+
+    #[test]
+    fn engine_mode_transitions_match_main_loop_rules() {
+        let mut engine = EngineCore::new();
+
+        engine.rpm = engine.start_rpm_threshold + 1;
+        engine.update_state_machine();
+        assert_eq!(engine.mode, EngineMode::Idle);
+
+        engine.throttle_open = true;
+        engine.update_state_machine();
+        assert_eq!(engine.mode, EngineMode::Work);
+
+        engine.throttle_open = false;
+        engine.update_state_machine();
+        assert_eq!(engine.mode, EngineMode::Idle);
+    }
+
+    #[test]
+    fn engine_stop_returns_to_start_and_resets_ckps() {
+        let mut engine = EngineCore::new();
+        engine.mode = EngineMode::Work;
+        engine.ckps.synchronized = true;
+
+        engine.engine_stopped();
+
+        assert_eq!(engine.mode, EngineMode::Start);
+        assert_eq!(engine.cog, 0);
+        assert!(!engine.ckps.synchronized);
+    }
 }
