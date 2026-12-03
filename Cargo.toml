@@ -39,6 +39,7 @@ crc = "3.0"
 # Configuration via compile-time features
 [features]
 default = ["fuel_inject", "uart", "bluetooth", "obd"]
+avr-firmware = []
 fuel_inject = []
 carb_afr = []
 gd_control = []
@@ -79,3 +80,4 @@ path = "src/lib.rs"
 name = "secu3app_rs"
 path = "src/main.rs"
 test = false
+required-features = ["avr-firmware"]
