@@ -1,6 +1,7 @@
 #![cfg_attr(target_arch = "avr", no_std)]
 #![cfg_attr(target_arch = "avr", feature(abi_avr_interrupt))]
 
+pub mod eeprom_layout;
 pub mod engine_core;
 pub mod parameter_store;
 pub mod timing;

@@ -65,6 +65,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   не задаёт калибровки и не активирует расписания автоматически.
 - Перенесён CRC-16 `params_t` и проверка записи, завершающейся `uint16_t crc`.
   Аппаратный EEPROM I/O и полный layout параметров не подключены.
+- Добавлен расчёт карты полей `eeprom_data_t` для размеров, явно полученных из
+  конкретного C-профиля; аппаратный доступ и подтверждённые размеры SECU-3 не
+  подключены.
 
 
 ## 5. Очередь работ
@@ -80,7 +83,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P0 | Перенести CKPS/cam synchronization | Есть unit-тесты порогов зубьев и обработка cog/stroke |
 | P0 | Перенести engine state machine в Rust | START/IDLE/WORK получает те же границы и corrections |
 | P1 | Перенести timing, injection и dwell | **В работе:** планирование COMPA/COMPB и валидируемое преобразование подмножества C-параметров реализованы; загрузка EEPROM/runtime-настроек и физические выходы не подключены |
-| P1 | Перенести EEPROM/flash параметры и таблицы | **В работе:** CRC и валидация byte-record параметров перенесены; аппаратный I/O, полный layout, таблицы и запись не реализованы |
+| P1 | Перенести EEPROM/flash параметры и таблицы | **В работе:** CRC и параметризованная карта `eeprom_data_t` реализованы; точные C-размеры, аппаратный I/O, таблицы и запись ещё не подключены |
 | P1 | Перенести UART/protocol и suspended operations | Round-trip protocol тесты и no panic in hot paths |
 | P1 | Перенести actuator control modules | Все feature gates соответствуют Makefile/PIN config |
 | P2 | Перенести diagnostics, OBD, LTFT и optional modules | Feature сборки и README-инструкции готовы |
