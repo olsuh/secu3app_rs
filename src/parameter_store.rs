@@ -62,6 +62,88 @@ pub enum ParameterRecordError {
     },
 }
 
+/// Описание записи параметров в EEPROM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParameterRecordConfig {
+    /// Смещение начала записи в EEPROM.
+    pub offset: u16,
+    /// Размер полезной части C `params_t` без завершающего CRC.
+    pub payload_size: u16,
+}
+
+impl ParameterRecordConfig {
+    /// Полный размер записи: полезная часть плюс два байта CRC.
+    pub fn record_size(&self) -> Result<usize, ParameterLoadError<()>> {
+        let total = u32::from(self.payload_size).saturating_add(PARAMETER_CRC_SIZE as u32);
+        if total > usize::MAX as u32 {
+            return Err(ParameterLoadError::AddressOverflow);
+        }
+        Ok(total as usize)
+    }
+
+    /// Проверяет, что конфигурация не выходит за диапазон адресов.
+    pub fn validate(&self) -> Result<(), ParameterLoadError<()>> {
+        let end = u32::from(self.offset)
+            .checked_add(u32::from(self.payload_size))
+            .ok_or(ParameterLoadError::AddressOverflow)?
+            .checked_add(PARAMETER_CRC_SIZE as u32)
+            .ok_or(ParameterLoadError::AddressOverflow)?;
+        if end > u32::from(u16::MAX) + 1 {
+            return Err(ParameterLoadError::AddressOverflow);
+        }
+        Ok(())
+    }
+}
+
+/// Ошибка чтения и проверки записи параметров.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParameterLoadError<E> {
+    /// Ошибка низкоуровневого читателя EEPROM.
+    Read(E),
+    /// Ошибка формата или CRC записи.
+    Record(ParameterRecordError),
+    /// Смещение или размер записи вышли за адресный диапазон.
+    AddressOverflow,
+    /// Размер буфера меньше полного размера записи.
+    BufferTooSmall,
+}
+
+/// Читает байты параметров и проверяет завершающий CRC.
+///
+/// `read_byte` должен читать один байт по абсолютному адресу EEPROM.
+/// Конфигурация задаёт смещение и известный размер полезной части C
+/// `params_t`; функция не подставляет предполагаемый размер и не загружает
+/// резервный flash-record. При успешной проверке возвращается payload-блок
+/// внутри переданного буфера.
+pub fn load_parameter_record<E, F>(
+    config: ParameterRecordConfig,
+    record: &mut [u8],
+    mut read_byte: F,
+) -> Result<&[u8], ParameterLoadError<E>>
+where
+    F: FnMut(u16) -> Result<u8, E>,
+{
+    let record_size = config
+        .record_size()
+        .map_err(|_| ParameterLoadError::AddressOverflow)?;
+    if record.len() < record_size {
+        return Err(ParameterLoadError::BufferTooSmall);
+    }
+    config
+        .validate()
+        .map_err(|_| ParameterLoadError::AddressOverflow)?;
+
+    for index in 0..record_size {
+        let address = u32::from(config.offset)
+            .checked_add(index as u32)
+            .ok_or(ParameterLoadError::AddressOverflow)?;
+        let address = u16::try_from(address).map_err(|_| ParameterLoadError::AddressOverflow)?;
+        record[index] = read_byte(address).map_err(ParameterLoadError::Read)?;
+    }
+
+    validate_parameter_record(&record[..record_size]).map_err(ParameterLoadError::Record)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +182,57 @@ mod tests {
             validate_parameter_record(&[0xff]),
             Err(ParameterRecordError::TooShort)
         );
+    }
+
+    #[test]
+    fn load_parameter_record_reads_absolute_offsets_and_validates_crc() {
+        let config = ParameterRecordConfig {
+            offset: 1,
+            payload_size: 9,
+        };
+        let mut record = [0u8; 11];
+        let bytes = b"123456789\x37\x4b";
+        let loaded = load_parameter_record(config, &mut record, |address| {
+            let index = usize::from(address - 1);
+            Ok::<u8, ()>(bytes[index])
+        })
+        .unwrap();
+        assert_eq!(loaded, &bytes[..9]);
+        assert_eq!(&record[9..], b"\x37\x4b");
+    }
+
+    #[test]
+    fn load_parameter_record_rejects_corruption_and_small_buffers() {
+        let config = ParameterRecordConfig {
+            offset: 1,
+            payload_size: 9,
+        };
+        let mut record = [0u8; 11];
+        let bytes = b"123456788\x37\x4b";
+        let result = load_parameter_record(config, &mut record, |address| {
+            let index = usize::from(address - 1);
+            Ok::<u8, ()>(bytes[index])
+        });
+        assert!(matches!(
+            result,
+            Err(ParameterLoadError::Record(
+                ParameterRecordError::ChecksumMismatch { .. }
+            ))
+        ));
+
+        let mut small = [0u8; 10];
+        let result = load_parameter_record(config, &mut small, |_| Ok::<u8, ()>(0));
+        assert_eq!(result, Err(ParameterLoadError::BufferTooSmall));
+    }
+
+    #[test]
+    fn load_parameter_record_propagates_reader_errors() {
+        let config = ParameterRecordConfig {
+            offset: 1,
+            payload_size: 2,
+        };
+        let mut record = [0u8; 4];
+        let result = load_parameter_record(config, &mut record, |_| Err::<u8, u8>(0xa5));
+        assert_eq!(result, Err(ParameterLoadError::Read(0xa5)));
     }
 }
