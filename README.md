@@ -197,6 +197,18 @@ GPIO или Timer1; actual Timer1 output остаётся отключённым
 Для реального запуска exact payload size и offsets должны быть подтверждены
 тем же AVR-C profile, а пока remain explicit input.
 
+### Применение загруженных CKPS-параметров
+
+`EngineCore::load_ckps_parameters` объединяет загрузку CRC-проверенного payload
+и применение только CKPS-подмножества. Reader callback предоставляет байт по
+абсолютному EEPROM address. Ошибки чтения, CRC, payload и геометрии разделены
+через `EngineCkpsLoadError`.
+
+При любой ошибке старое CKPS-состояние и schedules не заменяются. Успешное
+применение сбрасывает sync и schedules, как при `apply_ckps_parameters`.
+Метод не вызывается из `main.rs`, не выбирает flash fallback и не включается
+дословно в startup loop.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -282,6 +294,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 021](AI_work/Answer_021.md)
 - [Журнал этапа 022](AI_work/agent_master_plan_022.md)
 - [Итог этапа 022](AI_work/Answer_022.md)
+- [Журнал этапа 023](AI_work/agent_master_plan_023.md)
+- [Итог этапа 023](AI_work/Answer_023.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

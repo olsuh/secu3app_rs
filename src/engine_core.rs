@@ -274,6 +274,15 @@ pub enum CkpsParameterLoadError<E> {
     Decode(CkpsParameterDecodeError),
 }
 
+/// Ошибка загрузки CKPS-параметров в верхнее состояние `EngineCore`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineCkpsLoadError<E> {
+    /// Ошибка EEPROM reader или назначенного низкоуровневого источника.
+    Load(CkpsParameterLoadError<E>),
+    /// Валидный payload декодирован, но CKPS geometry отклонена проверкой.
+    Parameter(CkpsParameterError),
+}
+
 impl CkpsParameterSettings {
     /// Загружает и декодирует CKPS-параметры через назначенный reader.
     ///
@@ -1350,6 +1359,28 @@ impl EngineCore {
         self.ckps.apply_parameter_settings(settings)
     }
 
+    /// Загружает и применяет только CKPS-подмножество параметров.
+    ///
+    /// Сначала выполняется CRC-загрузка и decode, затем геометрия валидируется
+    /// через `apply_ckps_parameters`. При любой ошибке старое состояние CKPS
+    /// не заменяется. Reader callback не должен использоваться в ISR: вызов
+    /// блокирует EEPROM register access так же, как низкоуровневый read byte.
+    pub fn load_ckps_parameters<E, F>(
+        &mut self,
+        config: CkpsParameterLoadConfig,
+        record: &mut [u8],
+        read_byte: F,
+    ) -> Result<CkpsParameterSettings, EngineCkpsLoadError<E>>
+    where
+        F: FnMut(u16) -> Result<u8, E>,
+    {
+        let settings = CkpsParameterSettings::load(config, record, read_byte)
+            .map_err(EngineCkpsLoadError::Load)?;
+        self.apply_ckps_parameters(settings)
+            .map_err(EngineCkpsLoadError::Parameter)?;
+        Ok(settings)
+    }
+
     /// Атомарно применяет geometry и schedule snapshot к CKPS state.
     pub fn apply_ckps_schedule(
         &mut self,
@@ -1783,6 +1814,91 @@ mod tests {
         assert_eq!(settings.missing_teeth, 2);
         assert_eq!(settings.missing_threshold_factor, 640);
         assert_eq!(settings.ignition_cogs, 10);
+    }
+
+    #[test]
+    fn engine_loads_ckps_parameters_only_after_successful_crc_and_validation() {
+        let mut engine = EngineCore::new();
+        engine.ckps.synchronized = true;
+        let config = CkpsParameterLoadConfig {
+            record: crate::parameter_store::ParameterRecordConfig {
+                offset: 1,
+                payload_size: 21,
+            },
+            offsets: ckps_parameter_offsets(),
+            skip_teeth: 12,
+        };
+        let mut source = [0u8; 23];
+        #[cfg(feature = "fuel_inject")]
+        {
+            source[3] = 10;
+            source[4] = 20;
+            source[5] = 4;
+            source[6] = 60;
+            source[7] = 2;
+            source[8..10].copy_from_slice(&640u16.to_le_bytes());
+            source[10..12].copy_from_slice(&1600i16.to_le_bytes());
+            source[12..14].copy_from_slice(&12800i16.to_le_bytes());
+            source[14..16].copy_from_slice(&3200i16.to_le_bytes());
+            source[16..18].copy_from_slice(&6400i16.to_le_bytes());
+            source[18] = 0x21;
+            source[19] = 0x12;
+            source[20] = 0x12;
+        }
+        #[cfg(not(feature = "fuel_inject"))]
+        {
+            source[3] = 10;
+            source[4] = 20;
+            source[5] = 4;
+            source[6] = 60;
+            source[7] = 2;
+            source[8..10].copy_from_slice(&640u16.to_le_bytes());
+        }
+        let payload_len = config.record.payload_size as usize;
+        let crc = crate::parameter_store::crc16(&source[..payload_len]);
+        source[payload_len..payload_len + 2].copy_from_slice(&crc.to_le_bytes());
+        let mut record = [0u8; 23];
+
+        let settings = engine
+            .load_ckps_parameters(config, &mut record, |address| {
+                let index = usize::from(address - 1);
+                Ok::<u8, u8>(source[index])
+            })
+            .unwrap();
+        assert_eq!(settings.wheel_teeth, 60);
+        assert_eq!(engine.ckps.config.wheel_teeth, 60);
+        assert_eq!(engine.ckps.config.ignition_cogs, 10);
+        assert!(!engine.ckps.synchronized);
+    }
+
+    #[test]
+    fn engine_rejects_bad_crc_without_replacing_ckps_state() {
+        let mut engine = EngineCore::new();
+        engine.ckps.synchronized = true;
+        engine.ckps.cog = 42;
+        let config = CkpsParameterLoadConfig {
+            record: crate::parameter_store::ParameterRecordConfig {
+                offset: 1,
+                payload_size: 9,
+            },
+            offsets: ckps_parameter_offsets(),
+            skip_teeth: 12,
+        };
+        let mut record = [0u8; 11];
+
+        let result = engine.load_ckps_parameters(config, &mut record, |address| {
+            let index = usize::from(address - 1);
+            Ok::<u8, u8>(if index < 9 { b'1' } else { 0 })
+        });
+        assert!(matches!(
+            result,
+            Err(EngineCkpsLoadError::Load(CkpsParameterLoadError::Record(
+                crate::parameter_store::ParameterRecordError::ChecksumMismatch { .. }
+            )))
+        ));
+        assert!(engine.ckps.synchronized);
+        assert_eq!(engine.ckps.cog, 42);
+        assert_eq!(engine.ckps.config.wheel_teeth, 60);
     }
 
     #[test]

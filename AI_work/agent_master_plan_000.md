@@ -89,6 +89,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   EEPROM/`main.rs` и физические выходы остаются отключёнными.
 - Добавлен pipeline `CkpsParameterSettings::load`: reader, CRC и decode
   объединены с typed errors; exact C layout и runtime-применение не включены.
+- Добавлен `EngineCore::load_ckps_parameters`: successful load/decode атомарно
+  применяет CKPS geometry, а load/CRC/decode/parameter errors сохраняют
+  предыдущее состояние. Автозапуск и fallback не подключены.
 
 
 ## 5. Очередь работ
