@@ -124,6 +124,8 @@ pub struct CkpsConfig {
     pub skip_teeth: u16,
     /// Порог обнаружения пропуска в формате Q8: 640 означает 2,5 периода.
     pub missing_threshold_factor: u16,
+    /// Длительность импульса зажигания в зубах при режиме без DWELL_CONTROL.
+    pub ignition_cogs: u8,
 }
 
 impl CkpsConfig {
@@ -134,6 +136,7 @@ impl CkpsConfig {
             missing_teeth: 2,
             skip_teeth: 12,
             missing_threshold_factor: 640,
+            ignition_cogs: 10,
         }
     }
 }
@@ -177,6 +180,8 @@ pub struct CkpsParameterSettings {
     pub channel_count: u8,
     /// `ckps_cogs_btdc`: базовый номер зуба ВМТ; ноль нормализуется в конец цикла.
     pub base_tdc_cog: u8,
+    /// `ckps_ignit_cogs`: длительность импульса зажигания в зубах.
+    pub ignition_cogs: u8,
     #[cfg(feature = "fuel_inject")]
     /// `inj_timing[2]`: углы для работы на бензине и газе, градусы коленвала ×16.
     pub injection_timing_running_x16: [i16; 2],
@@ -206,6 +211,8 @@ pub struct CkpsParameterOffsets {
     pub miss_num: u16,
     /// Смещение `ckps_mttf`.
     pub mttf: u16,
+    /// Смещение `ckps_ignit_cogs`.
+    pub ignit_cogs: u16,
     #[cfg(feature = "fuel_inject")]
     /// Смещение первого элемента `inj_timing[2]`.
     pub inj_timing: u16,
@@ -249,6 +256,7 @@ impl CkpsParameterSettings {
         let missing_threshold_factor = read_u16(payload, offsets.mttf)?;
         let channel_count = read_u8(payload, offsets.engine_cyl)?;
         let base_tdc_cog = read_u8(payload, offsets.cogs_btdc)?;
+        let ignition_cogs = read_u8(payload, offsets.ignit_cogs)?;
 
         #[cfg(feature = "fuel_inject")]
         let injection_timing_running_x16 = [
@@ -270,6 +278,7 @@ impl CkpsParameterSettings {
             missing_threshold_factor,
             channel_count,
             base_tdc_cog,
+            ignition_cogs,
             #[cfg(feature = "fuel_inject")]
             injection_timing_running_x16,
             #[cfg(feature = "fuel_inject")]
@@ -321,6 +330,7 @@ impl CkpsParameterSettings {
             missing_teeth: self.missing_teeth,
             skip_teeth: self.skip_teeth,
             missing_threshold_factor: self.missing_threshold_factor,
+            ignition_cogs: self.ignition_cogs,
         })
     }
 
@@ -1369,6 +1379,7 @@ mod tests {
             missing_teeth: 2,
             skip_teeth: 12,
             missing_threshold_factor: 640,
+            ignition_cogs: 10,
             channel_count: 4,
             base_tdc_cog: 5,
             #[cfg(feature = "fuel_inject")]
@@ -1388,6 +1399,7 @@ mod tests {
             cogs_num: 6,
             miss_num: 7,
             mttf: 8,
+            ignit_cogs: 3,
             inj_timing: 10,
             inj_timing_crk: 14,
             inj_anglespec: 18,
@@ -1402,12 +1414,14 @@ mod tests {
             cogs_num: 6,
             miss_num: 7,
             mttf: 8,
+            ignit_cogs: 3,
         }
     }
 
     #[test]
     fn ckps_parameter_payload_decodes_little_endian_fields() {
         let mut payload = [0u8; 19];
+        payload[3] = 10;
         payload[4] = 20;
         payload[5] = 4;
         payload[6] = 60;
@@ -1429,6 +1443,7 @@ mod tests {
         assert_eq!(settings.wheel_teeth, 60);
         assert_eq!(settings.missing_teeth, 2);
         assert_eq!(settings.missing_threshold_factor, 640);
+        assert_eq!(settings.ignition_cogs, 10);
         assert_eq!(settings.skip_teeth, 12);
         #[cfg(feature = "fuel_inject")]
         {
@@ -1483,6 +1498,7 @@ mod tests {
         assert_eq!(ckps.config.missing_teeth, 1);
         assert_eq!(ckps.config.skip_teeth, 12);
         assert_eq!(ckps.config.missing_threshold_factor, 640);
+        assert_eq!(ckps.config.ignition_cogs, 10);
         assert!(!ckps.synchronized);
         assert_eq!(ckps.cog, 0);
         assert_eq!(ckps.cog360, 0);
@@ -1545,6 +1561,7 @@ mod tests {
                 missing_teeth: 2,
                 skip_teeth: 12,
                 missing_threshold_factor: 640,
+                ignition_cogs: 10,
             })
         );
 
