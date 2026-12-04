@@ -341,7 +341,10 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 
 ## Где смотреть код и журнал
 
-- [Ядро двигателя и CKPS](src/engine_core.rs)
+- [Ядро двигателя и CKPS](src/engine_core/mod.rs)
+- [Декодер CKPS](src/engine_core/ckps.rs)
+- [Параметры CKPS](src/engine_core/parameters.rs)
+- [Startup policy](src/engine_core/startup.rs)
 - [Расчёт карты EEPROM](src/eeprom_layout.rs)
 - [Чтение EEPROM ATmega1284P](src/eeprom.rs)
 - [Расчёт времени и очереди Timer1](src/timing.rs)
@@ -389,6 +392,10 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 030](AI_work/Answer_030.md)
 - [Журнал этапа 031](AI_work/agent_master_plan_031.md)
 - [Итог этапа 031](AI_work/Answer_031.md)
+- [Журнал этапа 032](AI_work/agent_master_plan_032.md)
+- [Итог этапа 032](AI_work/Answer_032.md)
+- [Журнал этапа 033](AI_work/agent_master_plan_033.md)
+- [Итог этапа 033](AI_work/Answer_033.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,
