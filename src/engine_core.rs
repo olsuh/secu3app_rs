@@ -372,6 +372,18 @@ pub enum CkpsStartupLoadError<E> {
     Parameter(CkpsParameterError),
 }
 
+/// Ошибка явной загрузки по snapshot jumper policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CkpsStartupPolicyLoadError<E> {
+    /// Snapshot policy не совпадает с явной startup-конфигурацией.
+    PolicyMismatch {
+        snapshot: CkpsStartupSourcePolicy,
+        configured: CkpsStartupSourcePolicy,
+    },
+    /// Ошибка загрузки, decode или CKPS validation после совпадения policy.
+    Load(CkpsStartupLoadError<E>),
+}
+
 impl CkpsParameterSettings {
     /// Загружает и декодирует CKPS-параметры через назначенный reader.
     ///
@@ -1600,6 +1612,42 @@ impl EngineCore {
         Ok(CkpsStartupLoadResult { source, settings })
     }
 
+    /// Использует однократно взятый jumper snapshot для явной startup-загрузки.
+    ///
+    /// Policy snapshot сверяется с `CkpsStartupLoadConfig.source_policy`
+    /// до первого callback чтения. Несовпадение не читает EEPROM/flash,
+    /// устанавливает `Failed` и сохраняет старое CKPS-состояние.
+    pub fn load_startup_ckps_parameters_from_snapshot<E, EepromRead, FlashRead>(
+        &mut self,
+        snapshot: CkpsStartupPolicySnapshot,
+        config: CkpsStartupLoadConfig,
+        eeprom_record: &mut [u8],
+        eeprom_read: EepromRead,
+        flash_record: &mut [u8],
+        flash_read: FlashRead,
+    ) -> Result<CkpsStartupLoadResult, CkpsStartupPolicyLoadError<E>>
+    where
+        EepromRead: FnMut(u16) -> Result<u8, E>,
+        FlashRead: FnMut(u32) -> Result<u8, E>,
+    {
+        if snapshot.policy != config.source_policy {
+            self.set_ckps_startup_status(CkpsStartupStatus::Failed);
+            return Err(CkpsStartupPolicyLoadError::PolicyMismatch {
+                snapshot: snapshot.policy,
+                configured: config.source_policy,
+            });
+        }
+
+        self.load_startup_ckps_parameters(
+            config,
+            eeprom_record,
+            eeprom_read,
+            flash_record,
+            flash_read,
+        )
+        .map_err(CkpsStartupPolicyLoadError::Load)
+    }
+
     /// Атомарно применяет geometry и schedule snapshot к CKPS state.
     pub fn apply_ckps_schedule(
         &mut self,
@@ -2216,6 +2264,113 @@ mod tests {
         assert!(engine.ckps.synchronized);
         assert_eq!(engine.ckps.cog, 42);
         assert_eq!(engine.ckps.config.wheel_teeth, 60);
+    }
+
+    #[test]
+    fn startup_snapshot_handoff_rejects_policy_mismatch_before_io() {
+        let mut engine = EngineCore::new();
+        let snapshot = CkpsStartupPolicySnapshot {
+            policy: CkpsStartupSourcePolicy::FlashReserveOnly,
+        };
+        let config = CkpsStartupLoadConfig {
+            eeprom_record: crate::parameter_store::ParameterRecordConfig {
+                offset: 1,
+                payload_size: 21,
+            },
+            flash_record: crate::parameter_store::ParameterRecordConfig {
+                offset: 100,
+                payload_size: 21,
+            },
+            offsets: ckps_parameter_offsets(),
+            skip_teeth: 12,
+            source_policy: CkpsStartupSourcePolicy::EepromOnly,
+        };
+        let mut eeprom_buffer = [0u8; 23];
+        let mut flash_buffer = [0u8; 23];
+
+        let result: Result<CkpsStartupLoadResult, CkpsStartupPolicyLoadError<()>> = engine.load_startup_ckps_parameters_from_snapshot(
+            snapshot,
+            config,
+            &mut eeprom_buffer,
+            |_| panic!("EEPROM callback must not run after policy mismatch"),
+            &mut flash_buffer,
+            |_| panic!("flash callback must not run after policy mismatch"),
+        );
+
+        assert_eq!(
+            result,
+            Err(CkpsStartupPolicyLoadError::PolicyMismatch {
+                snapshot: CkpsStartupSourcePolicy::FlashReserveOnly,
+                configured: CkpsStartupSourcePolicy::EepromOnly,
+            })
+        );
+        assert_eq!(engine.ckps_startup_status, CkpsStartupStatus::Failed);
+        assert_eq!(engine.ckps_startup_policy, None);
+        assert_eq!(engine.ckps.config.wheel_teeth, 60);
+    }
+
+    #[test]
+    fn startup_snapshot_handoff_accepts_matching_eeprom_policy() {
+        let mut engine = EngineCore::new();
+        let snapshot = CkpsStartupPolicySnapshot {
+            policy: CkpsStartupSourcePolicy::EepromOnly,
+        };
+        let mut eeprom = [0u8; 23];
+        eeprom[3] = 10;
+        eeprom[4] = 20;
+        eeprom[5] = 4;
+        eeprom[6] = 60;
+        eeprom[7] = 2;
+        eeprom[8..10].copy_from_slice(&640u16.to_le_bytes());
+        #[cfg(feature = "fuel_inject")]
+        {
+            eeprom[10..12].copy_from_slice(&1600i16.to_le_bytes());
+            eeprom[12..14].copy_from_slice(&12800i16.to_le_bytes());
+            eeprom[14..16].copy_from_slice(&3200i16.to_le_bytes());
+            eeprom[16..18].copy_from_slice(&6400i16.to_le_bytes());
+            eeprom[18] = 0x21;
+            eeprom[19] = 0x12;
+            eeprom[20] = 0x12;
+        }
+        let crc = crate::parameter_store::crc16(&eeprom[..21]);
+        eeprom[21..23].copy_from_slice(&crc.to_le_bytes());
+
+        let config = CkpsStartupLoadConfig {
+            eeprom_record: crate::parameter_store::ParameterRecordConfig {
+                offset: 1,
+                payload_size: 21,
+            },
+            flash_record: crate::parameter_store::ParameterRecordConfig {
+                offset: 100,
+                payload_size: 21,
+            },
+            offsets: ckps_parameter_offsets(),
+            skip_teeth: 12,
+            source_policy: CkpsStartupSourcePolicy::EepromOnly,
+        };
+        let mut eeprom_buffer = [0u8; 23];
+        let mut flash_buffer = [0u8; 23];
+
+        let result = engine
+            .load_startup_ckps_parameters_from_snapshot(
+                snapshot,
+                config,
+                &mut eeprom_buffer,
+                |address| Ok::<u8, u8>(eeprom[usize::from(address - 1)]),
+                &mut flash_buffer,
+                |_| panic!("flash callback must not run in EepromOnly policy"),
+            )
+            .unwrap();
+
+        assert_eq!(
+            result.source,
+            crate::parameter_store::ParameterRecordSource::Eeprom
+        );
+        assert_eq!(engine.ckps.config.wheel_teeth, 60);
+        assert_eq!(
+            engine.ckps_startup_status,
+            CkpsStartupStatus::Applied(crate::parameter_store::ParameterRecordSource::Eeprom)
+        );
     }
 
     #[test]
