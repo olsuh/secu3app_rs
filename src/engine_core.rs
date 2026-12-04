@@ -631,6 +631,30 @@ impl CkpsState {
         }
     }
 
+    /// Атомарно применяет валидированный набор CKPS-настроек к декодеру.
+    ///
+    /// Сначала строится и проверяется `CkpsConfig`; только после успешной
+    /// проверки заменяется текущее состояние и очищаются существующие
+    /// ignition/injection расписания. Синхронизация и счётчики захвата сбрасываются,
+    /// чтобы уже собранные зубья не смешались с новой геометрией.
+    pub fn apply_parameter_settings(
+        &mut self,
+        settings: CkpsParameterSettings,
+    ) -> Result<(), CkpsParameterError> {
+        let config = settings.ckps_config()?;
+        self.config = config;
+        self.reset();
+        self.ignition_schedule = None;
+        #[cfg(feature = "fuel_inject")]
+        {
+            self.injection_schedule = None;
+            self.injection_angles = [0; MAX_INJECTION_CHANNELS];
+            self.injection_angles_safe = [0; MAX_INJECTION_CHANNELS];
+            self.injection_skip_teeth = [0; MAX_INJECTION_CHANNELS];
+        }
+        Ok(())
+    }
+
     fn gap_detected(&self) -> bool {
         if self.config.missing_teeth == 0 {
             return false;
@@ -1050,6 +1074,18 @@ impl EngineCore {
         }
     }
 
+    /// Применяет проверенный набор CKPS-настроек ко всему декодеру двигателя.
+    ///
+    /// Метод сбрасывает синхронное состояние CKPS, не включает искру или впрыск
+    /// и не изменяет физические выходы. Расписания должны быть настроены отдельно
+    /// после успешного применения геометрии.
+    pub fn apply_ckps_parameters(
+        &mut self,
+        settings: CkpsParameterSettings,
+    ) -> Result<(), CkpsParameterError> {
+        self.ckps.apply_parameter_settings(settings)
+    }
+
     pub fn cog_changed(&mut self) {
         self.cog = self.cog.wrapping_add(1);
         self.cog360 = self.cog360.wrapping_add(1);
@@ -1411,6 +1447,68 @@ mod tests {
             CkpsParameterSettings::decode(&payload, offsets, 12),
             Err(CkpsParameterDecodeError::OffsetOutOfRange { offset: 8, size: 2 })
         );
+    }
+
+    #[test]
+    fn applying_ckps_parameters_resets_old_sync_and_clears_schedules() {
+        let mut ckps = CkpsState::new(CkpsConfig::default_missing_two());
+        ckps.synchronized = true;
+        ckps.cog = 58;
+        ckps.cog360 = 58;
+        ckps.period_prev = 500;
+        ckps.advance_angle = 480;
+        assert!(ckps.configure_ignition_schedule(IgnitionScheduleConfig {
+            tdc_cog: 12,
+            channel: 0,
+            channel_count: 1,
+            dwell_ticks: 100,
+            dead_time_ticks: 20,
+        }));
+        #[cfg(feature = "fuel_inject")]
+        ckps.configure_injection_schedule(InjectionScheduleConfig {
+            phase: 0,
+            pulse_width_ticks: 100,
+            pulse_reference: InjectionPulseReference::Begin,
+            base_tdc_cog: 1,
+            channel_count: 1,
+        })
+        .unwrap();
+
+        let mut settings = ckps_parameter_settings();
+        settings.wheel_teeth = 36;
+        settings.missing_teeth = 1;
+        ckps.apply_parameter_settings(settings).unwrap();
+
+        assert_eq!(ckps.config.wheel_teeth, 36);
+        assert_eq!(ckps.config.missing_teeth, 1);
+        assert_eq!(ckps.config.skip_teeth, 12);
+        assert_eq!(ckps.config.missing_threshold_factor, 640);
+        assert!(!ckps.synchronized);
+        assert_eq!(ckps.cog, 0);
+        assert_eq!(ckps.cog360, 0);
+        assert_eq!(ckps.period_prev, 0);
+        assert_eq!(ckps.advance_angle, 0);
+        assert!(ckps.ignition_schedule.is_none());
+        #[cfg(feature = "fuel_inject")]
+        assert!(ckps.injection_schedule.is_none());
+    }
+
+    #[test]
+    fn applying_invalid_ckps_parameters_keeps_previous_config_and_state() {
+        let mut engine = EngineCore::new();
+        engine.ckps.synchronized = true;
+        engine.ckps.cog = 42;
+        let mut settings = ckps_parameter_settings();
+        settings.missing_teeth = settings.wheel_teeth;
+
+        assert_eq!(
+            engine.apply_ckps_parameters(settings),
+            Err(CkpsParameterError::MissingTeethOutOfRange)
+        );
+        assert_eq!(engine.ckps.config.wheel_teeth, 60);
+        assert_eq!(engine.ckps.config.missing_teeth, 2);
+        assert!(engine.ckps.synchronized);
+        assert_eq!(engine.ckps.cog, 42);
     }
 
     fn engine_at_tooth_seven() -> EngineCore {
