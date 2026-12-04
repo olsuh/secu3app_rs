@@ -256,6 +256,18 @@ EEPROM, flash или физические выходы.
 В `EepromThenFlashReserve` flash читается только после CRC mismatch EEPROM.
 Выбор не создаётся из угаданного состояния jumper и не вызывается из `main.rs`.
 
+### Опциональный startup marker
+
+Feature `ckps_startup_load` добавляет в `main.rs` compile-time marker:
+`CkpsStartupStatus::PolicyReady(EepromThenFlashReserve)`. Сам loader и реальные
+EEPROM/flash readers при этом не запускаются; адреса и offsets остаются
+неизвестными.
+
+`CkpsStartupStatus` хранится в `EngineCore`: возможны состояния
+`NotAttempted`, `PolicyReady`, `Applied(source)` и `Failed`. Успешная
+`load_startup_ckps_parameters` устанавливает `Applied`, а любые loader,
+CRC, decode или geometry ошибки — `Failed`. По умолчанию feature отключён.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -351,6 +363,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 026](AI_work/Answer_026.md)
 - [Журнал этапа 027](AI_work/agent_master_plan_027.md)
 - [Итог этапа 027](AI_work/Answer_027.md)
+- [Журнал этапа 028](AI_work/agent_master_plan_028.md)
+- [Итог этапа 028](AI_work/Answer_028.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

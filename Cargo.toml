@@ -40,6 +40,7 @@ crc = "3.0"
 [features]
 default = ["fuel_inject", "uart", "bluetooth", "obd"]
 avr-firmware = []
+ckps_startup_load = []
 fuel_inject = []
 carb_afr = []
 gd_control = []

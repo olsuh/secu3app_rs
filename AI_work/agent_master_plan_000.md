@@ -103,6 +103,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   реальные offsets/addresses и вызов из `main.rs` не подставляются.
 - Добавлена startup policy: EEPROM-only, flash reserve-only и EEPROM→flash;
   policies проходят host/AVR verification без real jumper/I/O integration.
+- Добавлен opt-in feature `ckps_startup_load` и diagnostic status в `EngineCore`;
+  `main.rs` устанавливает только PolicyReady marker, реальное чтение не выполняется.
 
 
 ## 5. Очередь работ

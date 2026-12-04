@@ -9,6 +9,8 @@ use panic_halt as _;
 mod sensor_snapshot;
 mod watchdog;
 
+#[cfg(feature = "ckps_startup_load")]
+use secu3app_core::engine_core::{CkpsStartupSourcePolicy, CkpsStartupStatus};
 use secu3app_core::engine_core::{EngineCore, EngineMode, init_ckps_capture};
 
 #[unsafe(no_mangle)]
@@ -28,6 +30,10 @@ pub extern "C" fn main() -> ! {
     }
 
     let mut engine = EngineCore::new();
+    #[cfg(feature = "ckps_startup_load")]
+    engine.set_ckps_startup_status(CkpsStartupStatus::PolicyReady(
+        CkpsStartupSourcePolicy::EepromThenFlashReserve,
+    ));
     engine.rotation_timeout.set(20);
 
     loop {
