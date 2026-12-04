@@ -144,6 +144,87 @@ where
     validate_parameter_record(&record[..record_size]).map_err(ParameterLoadError::Record)
 }
 
+/// Источник валидной записи параметров.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParameterRecordSource {
+    /// Основная запись в EEPROM прошла CRC-проверку.
+    Eeprom,
+    /// Резервная запись во flash прошла CRC-проверку.
+    FlashReserve,
+}
+
+/// Валидная запись вместе с отмеченным источником.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadedParameterRecord<'a> {
+    pub source: ParameterRecordSource,
+    /// Payload без завершающего CRC.
+    pub payload: &'a [u8],
+}
+
+/// Ошибка загрузки основной и резервной записей параметров.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParameterFallbackError<E> {
+    /// Основная EEPROM-запись дала низкоуровневую ошибку чтения.
+    EepromRead(E),
+    /// Основная EEPROM-запись некорректна по формату/CRC.
+    EepromRecord(ParameterRecordError),
+    /// EEPROM-запись не имела CRC, но резервная запись не запрашивается.
+    EepromAddressOrBuffer,
+    /// Резервная flash-запись дала низкоуровневую ошибку чтения.
+    FlashRead(E),
+    /// Резервная flash-запись некорректна по формату/CRC.
+    FlashRecord(ParameterRecordError),
+    /// Резервная flash-запись вышла за адресный диапазон или буфер мал.
+    FlashAddressOrBuffer,
+}
+
+/// Загружает основную EEPROM-запись и проверяет flash reserve при CRC mismatch.
+///
+/// Read/address/buffer/CRC ошибки для EEPROM различаются от ошибок reserve.
+/// На несовпадении CRC автоматически читается flash-запись тем же callback API.
+/// Если EEPROM читать не удалось на уровне reader, fallback не маскирует ошибку
+/// и не считается подтверждённым выбором параметров.
+pub fn load_parameter_record_with_fallback<'a, E, EepromRead, FlashRead>(
+    eeprom_config: ParameterRecordConfig,
+    eeprom_record: &'a mut [u8],
+    mut eeprom_read: EepromRead,
+    flash_config: ParameterRecordConfig,
+    flash_record: &'a mut [u8],
+    mut flash_read: FlashRead,
+) -> Result<LoadedParameterRecord<'a>, ParameterFallbackError<E>>
+where
+    EepromRead: FnMut(u16) -> Result<u8, E>,
+    FlashRead: FnMut(u16) -> Result<u8, E>,
+{
+    match load_parameter_record(eeprom_config, eeprom_record, &mut eeprom_read) {
+        Ok(payload) => Ok(LoadedParameterRecord {
+            source: ParameterRecordSource::Eeprom,
+            payload,
+        }),
+        Err(ParameterLoadError::Read(error)) => Err(ParameterFallbackError::EepromRead(error)),
+        Err(ParameterLoadError::AddressOverflow | ParameterLoadError::BufferTooSmall) => {
+            Err(ParameterFallbackError::EepromAddressOrBuffer)
+        }
+        Err(ParameterLoadError::Record(ParameterRecordError::ChecksumMismatch { .. })) => {
+            let payload = load_parameter_record(flash_config, flash_record, &mut flash_read)
+                .map_err(|error| match error {
+                    ParameterLoadError::Read(error) => ParameterFallbackError::FlashRead(error),
+                    ParameterLoadError::AddressOverflow | ParameterLoadError::BufferTooSmall => {
+                        ParameterFallbackError::FlashAddressOrBuffer
+                    }
+                    ParameterLoadError::Record(error) => ParameterFallbackError::FlashRecord(error),
+                })?;
+            Ok(LoadedParameterRecord {
+                source: ParameterRecordSource::FlashReserve,
+                payload,
+            })
+        }
+        Err(ParameterLoadError::Record(record_error)) => {
+            Err(ParameterFallbackError::EepromRecord(record_error))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +315,112 @@ mod tests {
         let mut record = [0u8; 4];
         let result = load_parameter_record(config, &mut record, |_| Err::<u8, u8>(0xa5));
         assert_eq!(result, Err(ParameterLoadError::Read(0xa5)));
+    }
+
+    #[test]
+    fn fallback_load_prefers_valid_eeprom_without_reading_flash() {
+        let eeprom_config = ParameterRecordConfig {
+            offset: 1,
+            payload_size: 9,
+        };
+        let flash_config = ParameterRecordConfig {
+            offset: 100,
+            payload_size: 9,
+        };
+        let eeprom_bytes = b"123456789\x37\x4b";
+        let mut eeprom_record = [0u8; 11];
+        let mut flash_record = [0u8; 11];
+        let mut flash_read_called = false;
+
+        let loaded = load_parameter_record_with_fallback(
+            eeprom_config,
+            &mut eeprom_record,
+            |address| Ok::<u8, u8>(eeprom_bytes[usize::from(address - 1)]),
+            flash_config,
+            &mut flash_record,
+            |_| {
+                flash_read_called = true;
+                Ok::<u8, u8>(0)
+            },
+        )
+        .unwrap();
+
+        assert_eq!(loaded.source, ParameterRecordSource::Eeprom);
+        assert_eq!(loaded.payload, &eeprom_bytes[..9]);
+        assert!(!flash_read_called);
+    }
+
+    #[test]
+    fn fallback_load_uses_valid_flash_on_eeprom_crc_mismatch() {
+        let eeprom_config = ParameterRecordConfig {
+            offset: 1,
+            payload_size: 9,
+        };
+        let flash_config = ParameterRecordConfig {
+            offset: 100,
+            payload_size: 9,
+        };
+        let eeprom_bytes = b"123456788\x37\x4b";
+        let mut flash_bytes = [0u8; 11];
+        flash_bytes[..9].copy_from_slice(b"987654321");
+        let flash_crc = crc16(&flash_bytes[..9]);
+        flash_bytes[9..11].copy_from_slice(&flash_crc.to_le_bytes());
+        let mut eeprom_record = [0u8; 11];
+        let mut flash_record = [0u8; 11];
+
+        let loaded = load_parameter_record_with_fallback(
+            eeprom_config,
+            &mut eeprom_record,
+            |address| Ok::<u8, u8>(eeprom_bytes[usize::from(address - 1)]),
+            flash_config,
+            &mut flash_record,
+            |address| Ok::<u8, u8>(flash_bytes[usize::from(address - 100)]),
+        )
+        .unwrap();
+
+        assert_eq!(loaded.source, ParameterRecordSource::FlashReserve);
+        assert_eq!(loaded.payload, &flash_bytes[..9]);
+    }
+
+    #[test]
+    fn fallback_load_reports_bad_flash_record_and_eeprom_read_error() {
+        let eeprom_config = ParameterRecordConfig {
+            offset: 1,
+            payload_size: 9,
+        };
+        let flash_config = ParameterRecordConfig {
+            offset: 100,
+            payload_size: 9,
+        };
+        let mut eeprom_record = [0u8; 11];
+        let mut flash_record = [0u8; 11];
+        let eeprom_bytes = b"123456788\x37\x4b";
+
+        let result = load_parameter_record_with_fallback(
+            eeprom_config,
+            &mut eeprom_record,
+            |address| Ok::<u8, u8>(eeprom_bytes[usize::from(address - 1)]),
+            flash_config,
+            &mut flash_record,
+            |_| Ok::<u8, u8>(0),
+        );
+        assert!(matches!(
+            result,
+            Err(ParameterFallbackError::FlashRecord(
+                ParameterRecordError::ChecksumMismatch { .. }
+            ))
+        ));
+
+        let mut eeprom_record = [0u8; 11];
+        let mut flash_record = [0u8; 11];
+        let result = load_parameter_record_with_fallback(
+            eeprom_config,
+            &mut eeprom_record,
+            |_| Err::<u8, u8>(0xa5),
+            flash_config,
+            &mut flash_record,
+            |_| Ok::<u8, u8>(0),
+        );
+        assert_eq!(result, Err(ParameterFallbackError::EepromRead(0xa5)));
     }
 }

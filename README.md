@@ -209,6 +209,18 @@ GPIO или Timer1; actual Timer1 output остаётся отключённым
 Метод не вызывается из `main.rs`, не выбирает flash fallback и не включается
 дословно в startup loop.
 
+### EEPROM fallback записи параметров
+
+`load_parameter_record_with_fallback` переносит выбор источника параметров из C:
+сначала валидируется EEPROM-запись, при CRC mismatch читается и валидируется
+reserve-запись flash. Успешный payload помечается источником `Eeprom` или
+`FlashReserve`.
+
+Ошибки EEPROM reader не маскируются flash fallback: нужна отдельная
+диагностика low-level чтения. Flash fallback работает только для CRC mismatch
+основной записи; короткая запись и иные format errors имеют собственную ветку.
+Функция не читает реальный flash и не применяет параметр к движку.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -296,6 +308,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 022](AI_work/Answer_022.md)
 - [Журнал этапа 023](AI_work/agent_master_plan_023.md)
 - [Итог этапа 023](AI_work/Answer_023.md)
+- [Журнал этапа 024](AI_work/agent_master_plan_024.md)
+- [Итог этапа 024](AI_work/Answer_024.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

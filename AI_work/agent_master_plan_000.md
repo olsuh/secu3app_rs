@@ -92,6 +92,10 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - Добавлен `EngineCore::load_ckps_parameters`: successful load/decode атомарно
   применяет CKPS geometry, а load/CRC/decode/parameter errors сохраняют
   предыдущее состояние. Автозапуск и fallback не подключены.
+- Добавлена модель EEPROM→flash reserve fallback для параметров:
+  valid EEPROM выбирается без чтения reserve, CRC mismatch запускает
+  проверку flash, read errors не маскируются. Аппаратный flash/EEPROM I/O
+  и startup selection не активированы.
 
 
 ## 5. Очередь работ
