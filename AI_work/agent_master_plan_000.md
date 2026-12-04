@@ -109,6 +109,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
     под feature marker записывается в EngineCore, EEPROM/flash I/O не запускается.
   - Добавлен неприкладной `CkpsStartupPolicySnapshot` в EngineCore;
     `PolicyReady` сохраняет policy, `Applied/Failed` очищают snapshot.
+  - Добавлен однократный `take_ckps_startup_policy` и проверка совпадения
+    snapshot с явной load policy; повторный consumer не получает stale snapshot.
 
 
 ## 5. Очередь работ

@@ -282,6 +282,10 @@ Jumper snapshot не запускает EEPROM/flash загрузку и не п
 `CkpsStartupPolicySnapshot` с выбранной policy. Оно не содержит payload,
 EEPROM offset, flash address и не применяется до явного loader-запроса.
 
+Однократный handoff выполняется через `take_ckps_startup_policy`.
+Повторный вызов до нового `PolicyReady` возвращает `None`; snapshot можно
+сверить с явной `CkpsStartupLoadConfig.source_policy`.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -383,6 +387,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 029](AI_work/Answer_029.md)
 - [Журнал этапа 030](AI_work/agent_master_plan_030.md)
 - [Итог этапа 030](AI_work/Answer_030.md)
+- [Журнал этапа 031](AI_work/agent_master_plan_031.md)
+- [Итог этапа 031](AI_work/Answer_031.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

@@ -135,6 +135,23 @@ pub struct CkpsStartupPolicySnapshot {
     pub policy: CkpsStartupSourcePolicy,
 }
 
+impl CkpsStartupPolicySnapshot {
+    /// Проверяет, совпадает ли snapshot с явной startup-конфигурацией.
+    ///
+    /// Этот метод не читает EEPROM/flash и не применяет параметры. Он только
+    /// запрещает передать в loader политику, отличную от snapshot jumper.
+    pub fn validate(
+        self,
+        source_policy: CkpsStartupSourcePolicy,
+    ) -> Result<(), CkpsStartupSourcePolicy> {
+        if self.policy == source_policy {
+            Ok(())
+        } else {
+            Err(source_policy)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CkpsConfig {
     /// Число позиций зубьев на оборот, включая отсутствующие зубья.
@@ -1450,6 +1467,14 @@ impl EngineCore {
         }
     }
 
+    /// Однократно забирает неприкладной snapshot policy из EngineCore.
+    ///
+    /// Snapshot не содержит параметров или адресов и не запускает EEPROM/flash
+    /// чтение. Повторный вызов до нового PolicyReady вернет None.
+    pub fn take_ckps_startup_policy(&mut self) -> Option<CkpsStartupPolicySnapshot> {
+        self.ckps_startup_policy.take()
+    }
+
     /// Загружает и применяет только CKPS-подмножество параметров.
     ///
     /// Сначала выполняется CRC-загрузка и decode, затем геометрия валидируется
@@ -1880,6 +1905,26 @@ mod tests {
         engine.set_ckps_startup_status(CkpsStartupStatus::Failed);
         assert_eq!(engine.ckps_startup_status, CkpsStartupStatus::Failed);
         assert_eq!(engine.ckps_startup_policy, None);
+        assert_eq!(engine.take_ckps_startup_policy(), None);
+    }
+
+    #[test]
+    fn startup_policy_snapshot_is_single_consumer_handoff() {
+        let mut engine = EngineCore::new();
+        engine.set_ckps_startup_status(CkpsStartupStatus::PolicyReady(
+            CkpsStartupSourcePolicy::FlashReserveOnly,
+        ));
+
+        let snapshot = engine.take_ckps_startup_policy().unwrap();
+        assert_eq!(
+            snapshot.validate(CkpsStartupSourcePolicy::FlashReserveOnly),
+            Ok(())
+        );
+        assert_eq!(
+            snapshot.validate(CkpsStartupSourcePolicy::EepromOnly),
+            Err(CkpsStartupSourcePolicy::EepromOnly)
+        );
+        assert_eq!(engine.take_ckps_startup_policy(), None);
     }
 
     fn ckps_parameter_settings() -> CkpsParameterSettings {
