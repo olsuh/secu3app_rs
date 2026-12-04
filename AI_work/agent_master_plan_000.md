@@ -96,6 +96,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   valid EEPROM выбирается без чтения reserve, CRC mismatch запускает
   проверку flash, read errors не маскируются. Аппаратный flash/EEPROM I/O
   и startup selection не активированы.
+- Добавлен AVR `ELPM/RAMPZ` reader флеша по явному byte-адресу и границам
+  128 КБ; конкретный адрес reserve `fw_data.def_param` и startup не подключены.
 
 
 ## 5. Очередь работ
