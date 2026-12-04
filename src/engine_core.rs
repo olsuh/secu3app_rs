@@ -160,6 +160,12 @@ pub enum CkpsParameterError {
     #[cfg(feature = "fuel_inject")]
     /// Перевод параметра фазы из масштаба ×16 в ×32 выходит за диапазон i16.
     InjectionPhaseOutOfRange,
+    #[cfg(feature = "fuel_inject")]
+    /// Тетрада конфигурации впрыска содержит неизвестный режим.
+    InvalidInjectionConfigMode,
+    #[cfg(feature = "fuel_inject")]
+    /// Число впрысков не совместимо с числом цилиндров.
+    InvalidSquirtCount,
 }
 
 /// Подмножество параметров `params_t` и настроек декодера CKPS, нужное планировщикам.
@@ -192,6 +198,9 @@ pub struct CkpsParameterSettings {
     /// `inj_anglespec`: режим точки импульса, младшая тетрада — бензин,
     /// старшая — газ; допустимы значения 0 (начало), 1 (середина), 2 (конец).
     pub injection_angle_spec: u8,
+    #[cfg(feature = "fuel_inject")]
+    /// `inj_config[2]`: режим в старшей тетраде, число впрысков в младшей.
+    pub injection_config: [u8; 2],
 }
 
 /// Смещения CKPS-полей внутри packed byte-record C `params_t`.
@@ -222,6 +231,9 @@ pub struct CkpsParameterOffsets {
     #[cfg(feature = "fuel_inject")]
     /// Смещение `inj_anglespec`.
     pub inj_anglespec: u16,
+    #[cfg(feature = "fuel_inject")]
+    /// Смещение первого элемента `inj_config[2]`.
+    pub inj_config: u16,
 }
 
 /// Ошибка декодирования CKPS-подмножества из payload C `params_t`.
@@ -270,6 +282,11 @@ impl CkpsParameterSettings {
         ];
         #[cfg(feature = "fuel_inject")]
         let injection_angle_spec = read_u8(payload, offsets.inj_anglespec)?;
+        #[cfg(feature = "fuel_inject")]
+        let injection_config = [
+            read_u8(payload, offsets.inj_config)?,
+            read_u8(payload, offsets.inj_config + 1)?,
+        ];
 
         Ok(Self {
             wheel_teeth,
@@ -285,6 +302,8 @@ impl CkpsParameterSettings {
             injection_timing_cranking_x16,
             #[cfg(feature = "fuel_inject")]
             injection_angle_spec,
+            #[cfg(feature = "fuel_inject")]
+            injection_config,
         })
     }
 }
@@ -419,6 +438,49 @@ impl CkpsParameterSettings {
             channel_count: self.channel_count,
         })
     }
+
+    #[cfg(feature = "fuel_inject")]
+    /// Декодирует конфигурацию впрыска для бензина или газа.
+    ///
+    /// Старшая тетрада C `inj_config` задаёт режим, младшая — число впрысков
+    /// за цикл. Для банковых и последовательных режимов число впрысков и
+    /// число каналов проверяются по совместимости с исходной логикой injector.
+    pub fn injection_config(
+        &self,
+        fuel: InjectionFuel,
+    ) -> Result<InjectionConfigSettings, CkpsParameterError> {
+        let raw = self.injection_config[fuel.index()];
+        let mode_value = raw >> 4;
+        let mode = InjectionConfigMode::from_nibble(mode_value)
+            .ok_or(CkpsParameterError::InvalidInjectionConfigMode)?;
+        let squirts = raw & 0xf;
+        if squirts == 0 || u16::from(squirts) > u16::from(self.channel_count) {
+            return Err(CkpsParameterError::InvalidSquirtCount);
+        }
+
+        match mode {
+            InjectionConfigMode::TwoBankAlternating
+            | InjectionConfigMode::SemiSequential
+            | InjectionConfigMode::SemiSequentialSeparate => {
+                if self.channel_count % 2 != 0
+                    || (mode == InjectionConfigMode::TwoBankAlternating && squirts % 2 != 0)
+                {
+                    return Err(CkpsParameterError::InvalidSquirtCount);
+                }
+            }
+            InjectionConfigMode::FullSequential => {
+                if squirts != self.channel_count {
+                    return Err(CkpsParameterError::InvalidSquirtCount);
+                }
+            }
+            InjectionConfigMode::ThrottleBody | InjectionConfigMode::Simultaneous => {}
+        }
+
+        Ok(InjectionConfigSettings {
+            mode,
+            squirts_per_cycle: squirts,
+        })
+    }
 }
 
 #[cfg(feature = "fuel_inject")]
@@ -449,6 +511,49 @@ pub enum InjectionOperation {
     Cranking,
     /// Использовать C-параметр `inj_timing`.
     Running,
+}
+
+#[cfg(feature = "fuel_inject")]
+/// Режим впрыска C `inj_config`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InjectionConfigMode {
+    /// Центральный впрыск в дроссель или один общий канал.
+    ThrottleBody,
+    /// Одновременный портовый впрыск.
+    Simultaneous,
+    /// Поочередная работа двух банков.
+    TwoBankAlternating,
+    /// Полу последовательный впрыск.
+    SemiSequential,
+    /// Полностью последовательный впрыск.
+    FullSequential,
+    /// Полу последовательный впрыск с отдельными каналами.
+    SemiSequentialSeparate,
+}
+
+#[cfg(feature = "fuel_inject")]
+impl InjectionConfigMode {
+    fn from_nibble(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::ThrottleBody),
+            1 => Some(Self::Simultaneous),
+            2 => Some(Self::TwoBankAlternating),
+            3 => Some(Self::SemiSequential),
+            4 => Some(Self::FullSequential),
+            5 => Some(Self::SemiSequentialSeparate),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "fuel_inject")]
+/// Типизированная конфигурация для одного вида топлива.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InjectionConfigSettings {
+    /// Режим: центральный, одновременный, банковый или последовательный.
+    pub mode: InjectionConfigMode,
+    /// Число впрысков за цикл коленвала.
+    pub squirts_per_cycle: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1388,6 +1493,8 @@ mod tests {
             injection_timing_cranking_x16: [3_200, 6_400],
             #[cfg(feature = "fuel_inject")]
             injection_angle_spec: 0x21,
+            #[cfg(feature = "fuel_inject")]
+            injection_config: [0x12, 0x12],
         }
     }
 
@@ -1403,6 +1510,7 @@ mod tests {
             inj_timing: 10,
             inj_timing_crk: 14,
             inj_anglespec: 18,
+            inj_config: 19,
         }
     }
 
@@ -1420,7 +1528,7 @@ mod tests {
 
     #[test]
     fn ckps_parameter_payload_decodes_little_endian_fields() {
-        let mut payload = [0u8; 19];
+        let mut payload = [0u8; 21];
         payload[3] = 10;
         payload[4] = 20;
         payload[5] = 4;
@@ -1434,6 +1542,8 @@ mod tests {
             payload[14..16].copy_from_slice(&3200i16.to_le_bytes());
             payload[16..18].copy_from_slice(&6400i16.to_le_bytes());
             payload[18] = 0x21;
+            payload[19] = 0x12;
+            payload[20] = 0x12;
         }
 
         let settings =
@@ -1450,6 +1560,7 @@ mod tests {
             assert_eq!(settings.injection_timing_running_x16, [1600, 12800]);
             assert_eq!(settings.injection_timing_cranking_x16, [3200, 6400]);
             assert_eq!(settings.injection_angle_spec, 0x21);
+            assert_eq!(settings.injection_config, [0x12, 0x12]);
         }
     }
 
@@ -1636,6 +1747,33 @@ mod tests {
             .injection_schedule(InjectionFuel::Gas, InjectionOperation::Cranking, 300)
             .unwrap();
         assert_eq!(cranking.phase, 12_800);
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn c_parameter_settings_decode_injection_config() {
+        let settings = ckps_parameter_settings();
+        assert_eq!(
+            settings.injection_config(InjectionFuel::Petrol).unwrap(),
+            InjectionConfigSettings {
+                mode: InjectionConfigMode::Simultaneous,
+                squirts_per_cycle: 2,
+            }
+        );
+
+        let mut invalid_mode = settings;
+        invalid_mode.injection_config[0] = 0x62;
+        assert_eq!(
+            invalid_mode.injection_config(InjectionFuel::Petrol),
+            Err(CkpsParameterError::InvalidInjectionConfigMode)
+        );
+
+        let mut invalid_squirts = settings;
+        invalid_squirts.injection_config[0] = 0x15;
+        assert_eq!(
+            invalid_squirts.injection_config(InjectionFuel::Petrol),
+            Err(CkpsParameterError::InvalidSquirtCount)
+        );
     }
 
     #[cfg(feature = "fuel_inject")]
