@@ -162,10 +162,19 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 `avr-none` с построением `core` из установленного исходного кода Rust. Для
 тестов без стандартных возможностей обязательно задаётся Windows-цель.
 
+### Чтение EEPROM ATmega1284P
+
+Модуль `eeprom` предоставляет чтение одного байта и непрерывного региона
+через регистры `EEAR`, `EECR` и `EEDR`. Ёмкость ATmega1284P ограничена
+4096 байтами. Перед чтением блокируются прерывания и ожидается снятие бита
+`EEPE` записи, после чего устанавливается `EERE`. Модуль не выполняет запись,
+не включает EEPROM Ready interrupt и не загружает параметры в `main.rs`.
+
 ## Где смотреть код и журнал
 
 - [Ядро двигателя и CKPS](src/engine_core.rs)
 - [Расчёт карты EEPROM](src/eeprom_layout.rs)
+- [Чтение EEPROM ATmega1284P](src/eeprom.rs)
 - [Расчёт времени и очереди Timer1](src/timing.rs)
 - [CRC и проверка записи параметров](src/parameter_store.rs)
 - [Мастер-план переноса](AI_work/agent_master_plan_000.md)
@@ -177,6 +186,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 013](AI_work/Answer_013.md)
 - [Журнал этапа 014](AI_work/agent_master_plan_014.md)
 - [Итог этапа 014](AI_work/Answer_014.md)
+- [Журнал этапа 015](AI_work/agent_master_plan_015.md)
+- [Итог этапа 015](AI_work/Answer_015.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,
