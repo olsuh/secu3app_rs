@@ -101,6 +101,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - Добавлен `EngineCore::load_startup_ckps_parameters`: EEPROM→flash reserve,
   CRC, CKPS decode и atomic geometry application объединены в явном config;
   реальные offsets/addresses и вызов из `main.rs` не подставляются.
+- Добавлена startup policy: EEPROM-only, flash reserve-only и EEPROM→flash;
+  policies проходят host/AVR verification без real jumper/I/O integration.
 
 
 ## 5. Очередь работ

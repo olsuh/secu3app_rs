@@ -244,6 +244,18 @@ reserve-запись flash. Успешный payload помечается ист
 состояние. Метод не вызывает реальные EEPROM/flash-регистры сам и не вызывается
 из `main.rs`; exact addresses и offsets остаются явными входными данными.
 
+### Политика выбора startup-параметров
+
+`CkpsStartupSourcePolicy` задаёт один из вариантов:
+`EepromOnly`, `FlashReserveOnly` или `EepromThenFlashReserve`. Политика
+управляет только загрузкой CKPS-подмножества и не изменяет jumper ports,
+EEPROM, flash или физические выходы.
+
+В `EepromOnly` EEPROM callback вызывается один раз для полной записи.
+В `FlashReserveOnly` EEPROM не читается и используется явный flash callback.
+В `EepromThenFlashReserve` flash читается только после CRC mismatch EEPROM.
+Выбор не создаётся из угаданного состояния jumper и не вызывается из `main.rs`.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -337,6 +349,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 025](AI_work/Answer_025.md)
 - [Журнал этапа 026](AI_work/agent_master_plan_026.md)
 - [Итог этапа 026](AI_work/Answer_026.md)
+- [Журнал этапа 027](AI_work/agent_master_plan_027.md)
+- [Итог этапа 027](AI_work/Answer_027.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

@@ -298,6 +298,19 @@ pub struct CkpsStartupLoadConfig {
     pub offsets: CkpsParameterOffsets,
     /// Начальное число захватов до поиска синхронизации.
     pub skip_teeth: u16,
+    /// Политика выбора основной записи и flash reserve.
+    pub source_policy: CkpsStartupSourcePolicy,
+}
+
+/// Политика startup-выбора параметров CKPS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CkpsStartupSourcePolicy {
+    /// Использовать только EEPROM-запись.
+    EepromOnly,
+    /// Использовать только резервную flash-запись.
+    FlashReserveOnly,
+    /// Сначала EEPROM; при CRC mismatch читать flash reserve.
+    EepromThenFlashReserve,
 }
 
 /// Результат успешной startup-загрузки CKPS-параметров.
@@ -1436,26 +1449,78 @@ impl EngineCore {
         EepromRead: FnMut(u16) -> Result<u8, E>,
         FlashRead: FnMut(u32) -> Result<u8, E>,
     {
-        let loaded = crate::parameter_store::load_parameter_record_with_fallback(
-            config.eeprom_record,
-            eeprom_record,
-            eeprom_read,
-            config.flash_record,
-            flash_record,
-            |address| flash_read(u32::from(address)),
-        )
-        .map_err(CkpsStartupLoadError::Fallback)?;
+        let (payload, source) = match config.source_policy {
+            CkpsStartupSourcePolicy::EepromOnly => {
+                let payload = crate::parameter_store::load_parameter_record(
+                    config.eeprom_record,
+                    eeprom_record,
+                    eeprom_read,
+                )
+                .map_err(|error| {
+                    CkpsStartupLoadError::Fallback(match error {
+                        crate::parameter_store::ParameterLoadError::Read(error) => {
+                            crate::parameter_store::ParameterFallbackError::EepromRead(error)
+                        }
+                        crate::parameter_store::ParameterLoadError::AddressOverflow
+                        | crate::parameter_store::ParameterLoadError::BufferTooSmall => {
+                            crate::parameter_store::ParameterFallbackError::EepromAddressOrBuffer
+                        }
+                        crate::parameter_store::ParameterLoadError::Record(error) => {
+                            crate::parameter_store::ParameterFallbackError::EepromRecord(error)
+                        }
+                    })
+                })?;
+                (
+                    payload,
+                    crate::parameter_store::ParameterRecordSource::Eeprom,
+                )
+            }
+            CkpsStartupSourcePolicy::FlashReserveOnly => {
+                let mut flash_read = flash_read;
+                let payload = crate::parameter_store::load_parameter_record(
+                    config.flash_record,
+                    flash_record,
+                    |address| flash_read(u32::from(address)),
+                )
+                .map_err(|error| {
+                    CkpsStartupLoadError::Fallback(match error {
+                        crate::parameter_store::ParameterLoadError::Read(error) => {
+                            crate::parameter_store::ParameterFallbackError::FlashRead(error)
+                        }
+                        crate::parameter_store::ParameterLoadError::AddressOverflow
+                        | crate::parameter_store::ParameterLoadError::BufferTooSmall => {
+                            crate::parameter_store::ParameterFallbackError::FlashAddressOrBuffer
+                        }
+                        crate::parameter_store::ParameterLoadError::Record(error) => {
+                            crate::parameter_store::ParameterFallbackError::FlashRecord(error)
+                        }
+                    })
+                })?;
+                (
+                    payload,
+                    crate::parameter_store::ParameterRecordSource::FlashReserve,
+                )
+            }
+            CkpsStartupSourcePolicy::EepromThenFlashReserve => {
+                let loaded = crate::parameter_store::load_parameter_record_with_fallback(
+                    config.eeprom_record,
+                    eeprom_record,
+                    eeprom_read,
+                    config.flash_record,
+                    flash_record,
+                    |address| flash_read(u32::from(address)),
+                )
+                .map_err(CkpsStartupLoadError::Fallback)?;
+                (loaded.payload, loaded.source)
+            }
+        };
 
-        let settings =
-            CkpsParameterSettings::decode(loaded.payload, config.offsets, config.skip_teeth)
-                .map_err(CkpsStartupLoadError::Decode)?;
+        let settings = CkpsParameterSettings::decode(payload, config.offsets, config.skip_teeth)
+            .map_err(CkpsStartupLoadError::Decode)?;
         self.apply_ckps_parameters(settings)
             .map_err(CkpsStartupLoadError::Parameter)?;
 
-        Ok(CkpsStartupLoadResult {
-            source: loaded.source,
-            settings,
-        })
+        Ok(CkpsStartupLoadResult { source, settings })
     }
 
     /// Атомарно применяет geometry и schedule snapshot к CKPS state.
@@ -1949,6 +2014,62 @@ mod tests {
     }
 
     #[test]
+    fn startup_flash_only_policy_does_not_read_eeprom() {
+        let mut engine = EngineCore::new();
+        let mut flash = [0u8; 23];
+        flash[3] = 10;
+        flash[4] = 20;
+        flash[5] = 4;
+        flash[6] = 60;
+        flash[7] = 2;
+        flash[8..10].copy_from_slice(&640u16.to_le_bytes());
+        #[cfg(feature = "fuel_inject")]
+        {
+            flash[10..12].copy_from_slice(&1600i16.to_le_bytes());
+            flash[12..14].copy_from_slice(&12800i16.to_le_bytes());
+            flash[14..16].copy_from_slice(&3200i16.to_le_bytes());
+            flash[16..18].copy_from_slice(&6400i16.to_le_bytes());
+            flash[18] = 0x21;
+            flash[19] = 0x12;
+            flash[20] = 0x12;
+        }
+        let crc = crate::parameter_store::crc16(&flash[..21]);
+        flash[21..23].copy_from_slice(&crc.to_le_bytes());
+
+        let config = CkpsStartupLoadConfig {
+            eeprom_record: crate::parameter_store::ParameterRecordConfig {
+                offset: 1,
+                payload_size: 21,
+            },
+            flash_record: crate::parameter_store::ParameterRecordConfig {
+                offset: 100,
+                payload_size: 21,
+            },
+            offsets: ckps_parameter_offsets(),
+            skip_teeth: 12,
+            source_policy: CkpsStartupSourcePolicy::FlashReserveOnly,
+        };
+        let mut eeprom_buffer = [0u8; 23];
+        let mut flash_buffer = [0u8; 23];
+
+        let result = engine
+            .load_startup_ckps_parameters(
+                config,
+                &mut eeprom_buffer,
+                |_| panic!("EEPROM must not be read in flash-only policy"),
+                &mut flash_buffer,
+                |address| Ok::<u8, u8>(flash[(address - 100) as usize]),
+            )
+            .unwrap();
+
+        assert_eq!(
+            result.source,
+            crate::parameter_store::ParameterRecordSource::FlashReserve
+        );
+        assert_eq!(engine.ckps.config.wheel_teeth, 60);
+    }
+
+    #[test]
     fn engine_rejects_bad_crc_without_replacing_ckps_state() {
         let mut engine = EngineCore::new();
         engine.ckps.synchronized = true;
@@ -2012,6 +2133,7 @@ mod tests {
             },
             offsets: ckps_parameter_offsets(),
             skip_teeth: 12,
+            source_policy: CkpsStartupSourcePolicy::EepromThenFlashReserve,
         };
         let mut eeprom_buffer = [0u8; 23];
         let mut flash_buffer = [0u8; 23];
