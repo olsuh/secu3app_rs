@@ -232,6 +232,18 @@ reserve-запись flash. Успешный payload помечается ист
 структуры во flash остаются не подтверждёнными входными данными. Модуль чтения
 не применяет payload к CKPS и не включён в `main.rs`.
 
+### Startup-загрузка CKPS-параметров
+
+`CkpsStartupLoadConfig` объединяет отдельные адреса EEPROM и flash reserve,
+смещения CKPS-полей и начальный `skip_teeth`. `EngineCore::load_startup_ckps_parameters`
+проверяет EEPROM, при CRC mismatch читает flash reserve, декодирует payload
+и применяет CKPS geometry только после успешной validation.
+
+Результат сообщает источник записи `Eeprom` или `FlashReserve` и декодированные
+настройки. Любая reader/CRC/decode/geometry ошибка сохраняет текущее CKPS
+состояние. Метод не вызывает реальные EEPROM/flash-регистры сам и не вызывается
+из `main.rs`; exact addresses и offsets остаются явными входными данными.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -323,6 +335,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 024](AI_work/Answer_024.md)
 - [Журнал этапа 025](AI_work/agent_master_plan_025.md)
 - [Итог этапа 025](AI_work/Answer_025.md)
+- [Журнал этапа 026](AI_work/agent_master_plan_026.md)
+- [Итог этапа 026](AI_work/Answer_026.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

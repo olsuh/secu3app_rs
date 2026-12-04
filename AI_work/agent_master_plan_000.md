@@ -98,6 +98,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   и startup selection не активированы.
 - Добавлен AVR `ELPM/RAMPZ` reader флеша по явному byte-адресу и границам
   128 КБ; конкретный адрес reserve `fw_data.def_param` и startup не подключены.
+- Добавлен `EngineCore::load_startup_ckps_parameters`: EEPROM→flash reserve,
+  CRC, CKPS decode и atomic geometry application объединены в явном config;
+  реальные offsets/addresses и вызов из `main.rs` не подставляются.
 
 
 ## 5. Очередь работ

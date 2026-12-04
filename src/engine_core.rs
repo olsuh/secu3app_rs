@@ -283,6 +283,43 @@ pub enum EngineCkpsLoadError<E> {
     Parameter(CkpsParameterError),
 }
 
+/// Конфигурация startup-загрузки CKPS-параметров.
+///
+/// EEPROM и flash reserve имеют разные смещения записи, но одинаковый
+/// `CkpsParameterOffsets` внутри payload. Размеры и адреса передаются явно:
+/// они должны быть получены из одного сверенного C-профиля.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CkpsStartupLoadConfig {
+    /// Конфигурация основной EEPROM-записи.
+    pub eeprom_record: crate::parameter_store::ParameterRecordConfig,
+    /// Конфигурация reserve-записи во flash.
+    pub flash_record: crate::parameter_store::ParameterRecordConfig,
+    /// Смещения CKPS-полей внутри payload каждой записи.
+    pub offsets: CkpsParameterOffsets,
+    /// Начальное число захватов до поиска синхронизации.
+    pub skip_teeth: u16,
+}
+
+/// Результат успешной startup-загрузки CKPS-параметров.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CkpsStartupLoadResult {
+    /// Источник валидной записи: EEPROM или flash reserve.
+    pub source: crate::parameter_store::ParameterRecordSource,
+    /// Декодированные и применённые настройки CKPS.
+    pub settings: CkpsParameterSettings,
+}
+
+/// Ошибка startup-загрузки CKPS-параметров.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CkpsStartupLoadError<E> {
+    /// Ошибка EEPROM/flash record, reader или CRC fallback.
+    Fallback(crate::parameter_store::ParameterFallbackError<E>),
+    /// Валидный payload не содержит ожидаемые CKPS-поля.
+    Decode(CkpsParameterDecodeError),
+    /// Декодированные настройки отклонены CKPS geometry validation.
+    Parameter(CkpsParameterError),
+}
+
 impl CkpsParameterSettings {
     /// Загружает и декодирует CKPS-параметры через назначенный reader.
     ///
@@ -1381,6 +1418,46 @@ impl EngineCore {
         Ok(settings)
     }
 
+    /// Загружает CKPS-параметры из EEPROM с flash reserve fallback.
+    ///
+    /// Параметры не применяются до успешной проверки CRC обеих веток и
+    /// `CkpsParameterSettings` geometry validation. Адреса и размеры record
+    /// передаются явной startup-конфигурацией. `main.rs` не вызывает метод
+    /// автоматически.
+    pub fn load_startup_ckps_parameters<E, EepromRead, FlashRead>(
+        &mut self,
+        config: CkpsStartupLoadConfig,
+        eeprom_record: &mut [u8],
+        eeprom_read: EepromRead,
+        flash_record: &mut [u8],
+        mut flash_read: FlashRead,
+    ) -> Result<CkpsStartupLoadResult, CkpsStartupLoadError<E>>
+    where
+        EepromRead: FnMut(u16) -> Result<u8, E>,
+        FlashRead: FnMut(u32) -> Result<u8, E>,
+    {
+        let loaded = crate::parameter_store::load_parameter_record_with_fallback(
+            config.eeprom_record,
+            eeprom_record,
+            eeprom_read,
+            config.flash_record,
+            flash_record,
+            |address| flash_read(u32::from(address)),
+        )
+        .map_err(CkpsStartupLoadError::Fallback)?;
+
+        let settings =
+            CkpsParameterSettings::decode(loaded.payload, config.offsets, config.skip_teeth)
+                .map_err(CkpsStartupLoadError::Decode)?;
+        self.apply_ckps_parameters(settings)
+            .map_err(CkpsStartupLoadError::Parameter)?;
+
+        Ok(CkpsStartupLoadResult {
+            source: loaded.source,
+            settings,
+        })
+    }
+
     /// Атомарно применяет geometry и schedule snapshot к CKPS state.
     pub fn apply_ckps_schedule(
         &mut self,
@@ -1899,6 +1976,63 @@ mod tests {
         assert!(engine.ckps.synchronized);
         assert_eq!(engine.ckps.cog, 42);
         assert_eq!(engine.ckps.config.wheel_teeth, 60);
+    }
+
+    #[test]
+    fn startup_load_prefers_eeprom_then_applies_ckps_parameters() {
+        let mut engine = EngineCore::new();
+        let mut eeprom = [0u8; 23];
+        eeprom[3] = 10;
+        eeprom[4] = 20;
+        eeprom[5] = 4;
+        eeprom[6] = 60;
+        eeprom[7] = 2;
+        eeprom[8..10].copy_from_slice(&640u16.to_le_bytes());
+        #[cfg(feature = "fuel_inject")]
+        {
+            eeprom[10..12].copy_from_slice(&1600i16.to_le_bytes());
+            eeprom[12..14].copy_from_slice(&12800i16.to_le_bytes());
+            eeprom[14..16].copy_from_slice(&3200i16.to_le_bytes());
+            eeprom[16..18].copy_from_slice(&6400i16.to_le_bytes());
+            eeprom[18] = 0x21;
+            eeprom[19] = 0x12;
+            eeprom[20] = 0x12;
+        }
+        let crc = crate::parameter_store::crc16(&eeprom[..21]);
+        eeprom[21..23].copy_from_slice(&crc.to_le_bytes());
+
+        let config = CkpsStartupLoadConfig {
+            eeprom_record: crate::parameter_store::ParameterRecordConfig {
+                offset: 1,
+                payload_size: 21,
+            },
+            flash_record: crate::parameter_store::ParameterRecordConfig {
+                offset: 100,
+                payload_size: 21,
+            },
+            offsets: ckps_parameter_offsets(),
+            skip_teeth: 12,
+        };
+        let mut eeprom_buffer = [0u8; 23];
+        let mut flash_buffer = [0u8; 23];
+
+        let result = engine
+            .load_startup_ckps_parameters(
+                config,
+                &mut eeprom_buffer,
+                |address| Ok::<u8, u8>(eeprom[usize::from(address - 1)]),
+                &mut flash_buffer,
+                |_| panic!("flash reserve must not be read for valid EEPROM"),
+            )
+            .unwrap();
+
+        assert_eq!(
+            result.source,
+            crate::parameter_store::ParameterRecordSource::Eeprom
+        );
+        assert_eq!(result.settings.wheel_teeth, 60);
+        assert_eq!(engine.ckps.config.ignition_cogs, 10);
+        assert!(!engine.ckps.synchronized);
     }
 
     #[test]
