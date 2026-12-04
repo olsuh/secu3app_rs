@@ -107,6 +107,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   `main.rs` устанавливает только PolicyReady marker, реальное чтение не выполняется.
   - Добавлено чтение триады PC2 jumper с majority gate и policy mapping;
     под feature marker записывается в EngineCore, EEPROM/flash I/O не запускается.
+  - Добавлен неприкладной `CkpsStartupPolicySnapshot` в EngineCore;
+    `PolicyReady` сохраняет policy, `Applied/Failed` очищают snapshot.
 
 
 ## 5. Очередь работ

@@ -278,6 +278,10 @@ snapshot. PC2/PC3 настраиваются как входы с pull-up, ка�
 Jumper snapshot не запускает EEPROM/flash загрузку и не пишет EEPROM.
 Точные offsets и адреса reserve-параметров остаются явно не заданными.
 
+Поле `ckps_startup_policy` в `EngineCore` хранит только
+`CkpsStartupPolicySnapshot` с выбранной policy. Оно не содержит payload,
+EEPROM offset, flash address и не применяется до явного loader-запроса.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -377,6 +381,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 028](AI_work/Answer_028.md)
 - [Журнал этапа 029](AI_work/agent_master_plan_029.md)
 - [Итог этапа 029](AI_work/Answer_029.md)
+- [Журнал этапа 030](AI_work/agent_master_plan_030.md)
+- [Итог этапа 030](AI_work/Answer_030.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

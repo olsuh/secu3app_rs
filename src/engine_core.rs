@@ -126,6 +126,15 @@ pub enum CkpsStartupStatus {
     Failed,
 }
 
+/// Неприменённый результат выбора startup policy по jumper.
+///
+/// Содержит selected policy и гарантирует, что реальные параметры не загружены:
+/// этот снимок не имеет EEPROM offsets, flash address или payload buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CkpsStartupPolicySnapshot {
+    pub policy: CkpsStartupSourcePolicy,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CkpsConfig {
     /// Число позиций зубьев на оборот, включая отсутствующие зубья.
@@ -1375,6 +1384,8 @@ pub struct EngineCore {
     pub mode: EngineMode,
     /// Диагностический статус startup-загрузки CKPS-параметров.
     pub ckps_startup_status: CkpsStartupStatus,
+    /// Неприменённый policy snapshot; параметры не загружены.
+    pub ckps_startup_policy: Option<CkpsStartupPolicySnapshot>,
     pub cog: u16,
     pub cog360: u8,
     pub stroke_event_pending: bool,
@@ -1396,6 +1407,7 @@ impl EngineCore {
         Self {
             mode: EngineMode::Start,
             ckps_startup_status: CkpsStartupStatus::NotAttempted,
+            ckps_startup_policy: None,
             cog: 0,
             cog360: 0,
             stroke_event_pending: false,
@@ -1431,6 +1443,11 @@ impl EngineCore {
     /// фиксирует явную policy или исход завершённой/неудачной попытки.
     pub fn set_ckps_startup_status(&mut self, status: CkpsStartupStatus) {
         self.ckps_startup_status = status;
+        if let CkpsStartupStatus::PolicyReady(policy) = status {
+            self.ckps_startup_policy = Some(CkpsStartupPolicySnapshot { policy });
+        } else {
+            self.ckps_startup_policy = None;
+        }
     }
 
     /// Загружает и применяет только CKPS-подмножество параметров.
@@ -1481,7 +1498,7 @@ impl EngineCore {
                     eeprom_read,
                 )
                 .map_err(|error| {
-                    self.ckps_startup_status = CkpsStartupStatus::Failed;
+                    self.set_ckps_startup_status(CkpsStartupStatus::Failed);
                     CkpsStartupLoadError::Fallback(match error {
                         crate::parameter_store::ParameterLoadError::Read(error) => {
                             crate::parameter_store::ParameterFallbackError::EepromRead(error)
@@ -1508,7 +1525,7 @@ impl EngineCore {
                     |address| flash_read(u32::from(address)),
                 )
                 .map_err(|error| {
-                    self.ckps_startup_status = CkpsStartupStatus::Failed;
+                    self.set_ckps_startup_status(CkpsStartupStatus::Failed);
                     CkpsStartupLoadError::Fallback(match error {
                         crate::parameter_store::ParameterLoadError::Read(error) => {
                             crate::parameter_store::ParameterFallbackError::FlashRead(error)
@@ -1537,7 +1554,7 @@ impl EngineCore {
                     |address| flash_read(u32::from(address)),
                 )
                 .map_err(|error| {
-                    self.ckps_startup_status = CkpsStartupStatus::Failed;
+                    self.set_ckps_startup_status(CkpsStartupStatus::Failed);
                     CkpsStartupLoadError::Fallback(error)
                 })?;
                 (loaded.payload, loaded.source)
@@ -1546,15 +1563,15 @@ impl EngineCore {
 
         let settings = CkpsParameterSettings::decode(payload, config.offsets, config.skip_teeth)
             .map_err(|error| {
-                self.ckps_startup_status = CkpsStartupStatus::Failed;
+                self.set_ckps_startup_status(CkpsStartupStatus::Failed);
                 CkpsStartupLoadError::Decode(error)
             })?;
         self.apply_ckps_parameters(settings).map_err(|error| {
-            self.ckps_startup_status = CkpsStartupStatus::Failed;
+            self.set_ckps_startup_status(CkpsStartupStatus::Failed);
             CkpsStartupLoadError::Parameter(error)
         })?;
 
-        self.ckps_startup_status = CkpsStartupStatus::Applied(source);
+        self.set_ckps_startup_status(CkpsStartupStatus::Applied(source));
         Ok(CkpsStartupLoadResult { source, settings })
     }
 
@@ -1851,11 +1868,18 @@ mod tests {
             CkpsStartupSourcePolicy::EepromThenFlashReserve,
         ));
         assert_eq!(
+            engine.ckps_startup_policy,
+            Some(CkpsStartupPolicySnapshot {
+                policy: CkpsStartupSourcePolicy::EepromThenFlashReserve,
+            })
+        );
+        assert_eq!(
             engine.ckps_startup_status,
             CkpsStartupStatus::PolicyReady(CkpsStartupSourcePolicy::EepromThenFlashReserve)
         );
         engine.set_ckps_startup_status(CkpsStartupStatus::Failed);
         assert_eq!(engine.ckps_startup_status, CkpsStartupStatus::Failed);
+        assert_eq!(engine.ckps_startup_policy, None);
     }
 
     fn ckps_parameter_settings() -> CkpsParameterSettings {
