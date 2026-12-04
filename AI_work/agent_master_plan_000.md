@@ -87,6 +87,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - Добавлен атомарный `CkpsScheduleApplication`: geometry, dwell, tooth period,
   ignition channel и injection schedule валидируются до mutation;
   EEPROM/`main.rs` и физические выходы остаются отключёнными.
+- Добавлен pipeline `CkpsParameterSettings::load`: reader, CRC и decode
+  объединены с typed errors; exact C layout и runtime-применение не включены.
 
 
 ## 5. Очередь работ

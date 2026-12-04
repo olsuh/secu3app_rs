@@ -250,7 +250,63 @@ pub enum CkpsParameterDecodeError {
     AddressOverflow,
 }
 
+/// Полная конфигурация загрузки и декодирования CKPS-подмножества.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CkpsParameterLoadConfig {
+    /// Смещение и размер C `params_t` внутри EEPROM.
+    pub record: crate::parameter_store::ParameterRecordConfig,
+    /// Смещения CKPS-полей внутри payload без CRC.
+    pub offsets: CkpsParameterOffsets,
+    /// Начальное число захватов до поиска синхронизации.
+    pub skip_teeth: u16,
+}
+
+/// Ошибка загрузки и декодирования CKPS-параметров.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CkpsParameterLoadError<E> {
+    /// Ошибка чтения EEPROM или другого назначенного reader.
+    Read(E),
+    /// Ошибка записи параметров или CRC.
+    Record(crate::parameter_store::ParameterRecordError),
+    /// Смещение записи или размер буфера вышли за допустимые границы.
+    AddressOrBuffer,
+    /// Некорректное поле внутри валидного payload.
+    Decode(CkpsParameterDecodeError),
+}
+
 impl CkpsParameterSettings {
+    /// Загружает и декодирует CKPS-параметры через назначенный reader.
+    ///
+    /// Reader получает абсолютный EEPROM address и должен вернуть байт;
+    /// загрузчик читает только явный `record_size`, проверяет trailing CRC,
+    /// затем декодирует CKPS payload. Настройки не применяются к движку.
+    pub fn load<E, F>(
+        config: CkpsParameterLoadConfig,
+        record: &mut [u8],
+        read_byte: F,
+    ) -> Result<Self, CkpsParameterLoadError<E>>
+    where
+        F: FnMut(u16) -> Result<u8, E>,
+    {
+        let payload =
+            crate::parameter_store::load_parameter_record(config.record, record, read_byte)
+                .map_err(|error| match error {
+                    crate::parameter_store::ParameterLoadError::Read(error) => {
+                        CkpsParameterLoadError::Read(error)
+                    }
+                    crate::parameter_store::ParameterLoadError::Record(error) => {
+                        CkpsParameterLoadError::Record(error)
+                    }
+                    crate::parameter_store::ParameterLoadError::AddressOverflow
+                    | crate::parameter_store::ParameterLoadError::BufferTooSmall => {
+                        CkpsParameterLoadError::AddressOrBuffer
+                    }
+                })?;
+
+        Self::decode(payload, config.offsets, config.skip_teeth)
+            .map_err(CkpsParameterLoadError::Decode)
+    }
+
     /// Декодирует CKPS-поля из уже валидированного payload C `params_t`.
     ///
     /// AVR/C `uint16_t` и `int16_t` читаются в little-endian порядке. Payload
@@ -1674,6 +1730,59 @@ mod tests {
             CkpsParameterSettings::decode(&payload, offsets, 12),
             Err(CkpsParameterDecodeError::OffsetOutOfRange { offset: 8, size: 2 })
         );
+    }
+
+    #[test]
+    fn ckps_parameter_load_pipeline_loads_then_decodes_payload() {
+        let offsets = ckps_parameter_offsets();
+        let config = CkpsParameterLoadConfig {
+            record: crate::parameter_store::ParameterRecordConfig {
+                offset: 1,
+                payload_size: 21,
+            },
+            offsets,
+            skip_teeth: 12,
+        };
+        let mut source = [0u8; 23];
+        let mut record = [0u8; 23];
+        #[cfg(feature = "fuel_inject")]
+        {
+            source[3] = 10;
+            source[4] = 20;
+            source[5] = 4;
+            source[6] = 60;
+            source[7] = 2;
+            source[8..10].copy_from_slice(&640u16.to_le_bytes());
+            source[10..12].copy_from_slice(&1600i16.to_le_bytes());
+            source[12..14].copy_from_slice(&12800i16.to_le_bytes());
+            source[14..16].copy_from_slice(&3200i16.to_le_bytes());
+            source[16..18].copy_from_slice(&6400i16.to_le_bytes());
+            source[18] = 0x21;
+            source[19] = 0x12;
+            source[20] = 0x12;
+        }
+        #[cfg(not(feature = "fuel_inject"))]
+        {
+            source[3] = 10;
+            source[4] = 20;
+            source[5] = 4;
+            source[6] = 60;
+            source[7] = 2;
+            source[8..10].copy_from_slice(&640u16.to_le_bytes());
+        }
+        let payload_len = config.record.payload_size as usize;
+        let crc = crate::parameter_store::crc16(&source[..payload_len]);
+        source[payload_len..payload_len + 2].copy_from_slice(&crc.to_le_bytes());
+
+        let settings = CkpsParameterSettings::load(config, &mut record, |address| {
+            let index = usize::from(address - 1);
+            Ok::<u8, u8>(source[index])
+        })
+        .unwrap();
+        assert_eq!(settings.wheel_teeth, 60);
+        assert_eq!(settings.missing_teeth, 2);
+        assert_eq!(settings.missing_threshold_factor, 640);
+        assert_eq!(settings.ignition_cogs, 10);
     }
 
     #[test]

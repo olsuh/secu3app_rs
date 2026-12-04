@@ -185,6 +185,18 @@ dwell/dead-time, период зуба, канал зажигания и при 
 после чего настраиваются ignition и injection schedule. Тип не активирует
 GPIO или Timer1; actual Timer1 output остаётся отключённым.
 
+### Pipeline загрузки CKPS-параметров
+
+`CkpsParameterLoadConfig` объединяет конфигурацию EEPROM-record,
+смещения CKPS-полей и начальный `skip_teeth`. `CkpsParameterSettings::load`
+читает payload через callback, проверяет trailing C CRC и декодирует поля
+типизированного результата.
+
+Ошибки разделяются на чтение, Record/CRC, адрес/буфер и decode payload.
+Функция не применяет полученные настройки к движку и не выбирает flash fallback.
+Для реального запуска exact payload size и offsets должны быть подтверждены
+тем же AVR-C profile, а пока remain explicit input.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -268,6 +280,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 020](AI_work/Answer_020.md)
 - [Журнал этапа 021](AI_work/agent_master_plan_021.md)
 - [Итог этапа 021](AI_work/Answer_021.md)
+- [Журнал этапа 022](AI_work/agent_master_plan_022.md)
+- [Итог этапа 022](AI_work/Answer_022.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,
