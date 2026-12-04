@@ -172,6 +172,19 @@ jumper-выбор и fallback при CRC пока не загружаются.
 и основные ограничения full/semi/bank режимов. Никакие injector выходы и
 squirt mask при этом не изменяются.
 
+### Атомарное применение CKPS schedule snapshot
+
+`CkpsScheduleApplication` объединяет проверенный набор параметров,
+dwell/dead-time, период зуба, канал зажигания и при `fuel_inject` — топливо,
+режим operation и ширину импульса. `CkpsState::apply_schedule_application`
+и `EngineCore::apply_ckps_schedule` сначала проверяют geometry и schedules,
+затем выполняют замену state.
+
+При ошибке старая geometry и schedules остаются неизменными. Успешное
+применение сбрасывает sync/counters и устанавливает measured tooth period,
+после чего настраиваются ignition и injection schedule. Тип не активирует
+GPIO или Timer1; actual Timer1 output остаётся отключённым.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -253,6 +266,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 019](AI_work/Answer_019.md)
 - [Журнал этапа 020](AI_work/agent_master_plan_020.md)
 - [Итог этапа 020](AI_work/Answer_020.md)
+- [Журнал этапа 021](AI_work/agent_master_plan_021.md)
+- [Итог этапа 021](AI_work/Answer_021.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

@@ -513,6 +513,40 @@ pub enum InjectionOperation {
     Running,
 }
 
+/// Запрос на одновременное применение CKPS geometry и angular schedules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CkpsScheduleApplication {
+    /// Проверенный набор геометрии и параметров импульсов.
+    pub settings: CkpsParameterSettings,
+    /// Длительность dwell в тактах Timer1 для всех ignition каналов.
+    pub dwell_ticks: u16,
+    /// Защитная задержка dwell в тактах Timer1.
+    pub dead_time_ticks: u16,
+    /// Канал зажигания, для которого строится typed schedule.
+    pub ignition_channel: u8,
+    /// Известный период зуба для привязки середины/конца впрыска.
+    pub period_curr: u16,
+    #[cfg(feature = "fuel_inject")]
+    /// Вид топлива для выбора углов и конфигурации впрыска.
+    pub fuel: InjectionFuel,
+    #[cfg(feature = "fuel_inject")]
+    /// Режим угла впрыска: прокрутка или рабочий цикл.
+    pub operation: InjectionOperation,
+    #[cfg(feature = "fuel_inject")]
+    /// Текущая ширина впрыска в тактах Timer1.
+    pub pulse_width_ticks: u16,
+}
+
+/// Ошибка атомарного применения CKPS geometry и schedule snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CkpsScheduleApplicationError {
+    /// Ошибка геометрии или параметров CKPS.
+    Parameter(CkpsParameterError),
+    /// Ошибка построения/применения schedule впрыска.
+    #[cfg(feature = "fuel_inject")]
+    Injection(InjectionScheduleError),
+}
+
 #[cfg(feature = "fuel_inject")]
 /// Режим впрыска C `inj_config`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -767,6 +801,65 @@ impl CkpsState {
             self.injection_angles_safe = [0; MAX_INJECTION_CHANNELS];
             self.injection_skip_teeth = [0; MAX_INJECTION_CHANNELS];
         }
+        Ok(())
+    }
+
+    /// Атомарно применяет CKPS geometry и один набор angular schedules.
+    ///
+    /// Все параметры и schedule-конструкции проверяются до mutation state.
+    /// При injection Middle/End известный период зуба обязателен в запросе.
+    pub fn apply_schedule_application(
+        &mut self,
+        request: CkpsScheduleApplication,
+    ) -> Result<(), CkpsScheduleApplicationError> {
+        let config = request
+            .settings
+            .ckps_config()
+            .map_err(CkpsScheduleApplicationError::Parameter)?;
+        let ignition_schedule = request
+            .settings
+            .ignition_schedule_for_channel(
+                request.ignition_channel,
+                request.dwell_ticks,
+                request.dead_time_ticks,
+            )
+            .map_err(CkpsScheduleApplicationError::Parameter)?;
+
+        #[cfg(feature = "fuel_inject")]
+        let injection_schedule = {
+            request
+                .settings
+                .injection_config(request.fuel)
+                .map_err(CkpsScheduleApplicationError::Parameter)?;
+            request
+                .settings
+                .injection_schedule(request.fuel, request.operation, request.pulse_width_ticks)
+                .map_err(CkpsScheduleApplicationError::Parameter)?
+        };
+
+        self.config = config;
+        self.reset();
+        self.period_curr = request.period_curr;
+        self.period_prev = request.period_curr;
+        self.ignition_schedule = Some(ignition_schedule);
+        self.spark_pending = false;
+        self.dwell_pending = false;
+        self.dwell_blocked = false;
+        self.planned_events = [None; 6];
+        self.planned_head = 0;
+        self.planned_tail = 0;
+        self.planned_len = 0;
+        self.schedule_failed = false;
+
+        #[cfg(feature = "fuel_inject")]
+        {
+            if let Err(error) = self.configure_injection_schedule(injection_schedule) {
+                self.apply_parameter_settings(request.settings)
+                    .map_err(CkpsScheduleApplicationError::Parameter)?;
+                return Err(CkpsScheduleApplicationError::Injection(error));
+            }
+        }
+
         Ok(())
     }
 
@@ -1199,6 +1292,14 @@ impl EngineCore {
         settings: CkpsParameterSettings,
     ) -> Result<(), CkpsParameterError> {
         self.ckps.apply_parameter_settings(settings)
+    }
+
+    /// Атомарно применяет geometry и schedule snapshot к CKPS state.
+    pub fn apply_ckps_schedule(
+        &mut self,
+        request: CkpsScheduleApplication,
+    ) -> Result<(), CkpsScheduleApplicationError> {
+        self.ckps.apply_schedule_application(request)
     }
 
     pub fn cog_changed(&mut self) {
@@ -1636,6 +1737,71 @@ mod tests {
         assert_eq!(engine.ckps.config.missing_teeth, 2);
         assert!(engine.ckps.synchronized);
         assert_eq!(engine.ckps.cog, 42);
+    }
+
+    #[test]
+    fn atomic_schedule_application_configures_geometry_and_ignition() {
+        let mut engine = EngineCore::new();
+        engine.ckps.synchronized = true;
+        let mut request = CkpsScheduleApplication {
+            settings: ckps_parameter_settings(),
+            dwell_ticks: 500,
+            dead_time_ticks: 25,
+            period_curr: 1_000,
+            ignition_channel: 2,
+            #[cfg(feature = "fuel_inject")]
+            fuel: InjectionFuel::Petrol,
+            #[cfg(feature = "fuel_inject")]
+            operation: InjectionOperation::Running,
+            #[cfg(feature = "fuel_inject")]
+            pulse_width_ticks: 300,
+        };
+        request.settings.wheel_teeth = 36;
+        request.settings.missing_teeth = 1;
+
+        assert!(engine.apply_ckps_schedule(request).is_ok());
+        assert_eq!(engine.ckps.config.wheel_teeth, 36);
+        assert_eq!(engine.ckps.config.missing_teeth, 1);
+        assert_eq!(engine.ckps.period_curr, 1_000);
+        assert!(!engine.ckps.synchronized);
+        assert_eq!(
+            engine.ckps.ignition_schedule,
+            Some(IgnitionScheduleConfig {
+                tdc_cog: 41,
+                channel: 2,
+                channel_count: 4,
+                dwell_ticks: 500,
+                dead_time_ticks: 25,
+            })
+        );
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    #[test]
+    fn atomic_schedule_application_rejects_invalid_injection_config_without_mutation() {
+        let mut engine = EngineCore::new();
+        engine.ckps.synchronized = true;
+        let mut settings = ckps_parameter_settings();
+        settings.injection_config[0] = 0xf2;
+        let request = CkpsScheduleApplication {
+            settings,
+            dwell_ticks: 500,
+            dead_time_ticks: 25,
+            period_curr: 1_000,
+            ignition_channel: 0,
+            fuel: InjectionFuel::Petrol,
+            operation: InjectionOperation::Running,
+            pulse_width_ticks: 300,
+        };
+
+        assert_eq!(
+            engine.apply_ckps_schedule(request),
+            Err(CkpsScheduleApplicationError::Parameter(
+                CkpsParameterError::InvalidInjectionConfigMode
+            ))
+        );
+        assert_eq!(engine.ckps.config.wheel_teeth, 60);
+        assert!(engine.ckps.synchronized);
     }
 
     fn engine_at_tooth_seven() -> EngineCore {

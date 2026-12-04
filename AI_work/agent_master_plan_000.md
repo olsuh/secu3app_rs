@@ -84,6 +84,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   не фиксируются догадками.
 - Добавлены типизированные режимы `inj_config[2]` и проверка числа впрысков;
   physical injector/mask и runtime-применение не подключены.
+- Добавлен атомарный `CkpsScheduleApplication`: geometry, dwell, tooth period,
+  ignition channel и injection schedule валидируются до mutation;
+  EEPROM/`main.rs` и физические выходы остаются отключёнными.
 
 
 ## 5. Очередь работ
