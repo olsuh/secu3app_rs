@@ -9,15 +9,18 @@ use panic_halt as _;
 mod sensor_snapshot;
 mod watchdog;
 
-#[cfg(feature = "ckps_startup_load")]
-use secu3app_core::engine_core::{CkpsStartupSourcePolicy, CkpsStartupStatus};
 use secu3app_core::engine_core::{EngineCore, EngineMode, init_ckps_capture};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> ! {
+    #[cfg(feature = "ckps_startup_load")]
     let dp = avr_device::atmega1284p::Peripherals::take()
         .expect("ATmega1284P peripherals must be available once");
-    let _ = dp;
+    #[cfg(not(feature = "ckps_startup_load"))]
+    let _dp = avr_device::atmega1284p::Peripherals::take()
+        .expect("ATmega1284P peripherals must be available once");
+    #[cfg(feature = "ckps_startup_load")]
+    let jumper = secu3app_core::jumper::init_default_eeprom_jumper(&dp.PORTC);
 
     watchdog::turn_off();
     secu3app_core::system_timer::init();
@@ -31,9 +34,7 @@ pub extern "C" fn main() -> ! {
 
     let mut engine = EngineCore::new();
     #[cfg(feature = "ckps_startup_load")]
-    engine.set_ckps_startup_status(CkpsStartupStatus::PolicyReady(
-        CkpsStartupSourcePolicy::EepromThenFlashReserve,
-    ));
+    engine.set_ckps_startup_status(jumper.status());
     engine.rotation_timeout.set(20);
 
     loop {

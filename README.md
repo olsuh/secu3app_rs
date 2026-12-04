@@ -268,6 +268,16 @@ EEPROM/flash readers при этом не запускаются; адреса �
 `load_startup_ckps_parameters` устанавливает `Applied`, а любые loader,
 CRC, decode или geometry ошибки — `Failed`. По умолчанию feature отключён.
 
+### Jumper Default EEPROM
+
+При feature `ckps_startup_load` `main.rs` читает три состояния PC2 и применяет
+C-совместимый majority gate. Открытый jumper устанавливает policy
+`EepromThenFlashReserve`, закрытый — `FlashReserveOnly` для диагностического
+snapshot. PC2/PC3 настраиваются как входы с pull-up, как в исходном C.
+
+Jumper snapshot не запускает EEPROM/flash загрузку и не пишет EEPROM.
+Точные offsets и адреса reserve-параметров остаются явно не заданными.
+
 Это пока только алгоритм целостности и проверка блока памяти: аппаратное чтение
 EEPROM, полный C `params_t`, выбор flash-default при ошибке и запись данных не
 реализованы. Валидатор не применяет настройки и не меняет их при ошибке.
@@ -365,6 +375,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 027](AI_work/Answer_027.md)
 - [Журнал этапа 028](AI_work/agent_master_plan_028.md)
 - [Итог этапа 028](AI_work/Answer_028.md)
+- [Журнал этапа 029](AI_work/agent_master_plan_029.md)
+- [Итог этапа 029](AI_work/Answer_029.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

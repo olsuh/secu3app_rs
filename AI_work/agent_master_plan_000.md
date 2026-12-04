@@ -105,6 +105,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   policies проходят host/AVR verification без real jumper/I/O integration.
 - Добавлен opt-in feature `ckps_startup_load` и diagnostic status в `EngineCore`;
   `main.rs` устанавливает только PolicyReady marker, реальное чтение не выполняется.
+  - Добавлено чтение триады PC2 jumper с majority gate и policy mapping;
+    под feature marker записывается в EngineCore, EEPROM/flash I/O не запускается.
 
 
 ## 5. Очередь работ

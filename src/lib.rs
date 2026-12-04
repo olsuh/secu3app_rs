@@ -6,6 +6,7 @@ pub mod eeprom;
 pub mod eeprom_layout;
 pub mod engine_core;
 pub mod flash;
+pub mod jumper;
 pub mod parameter_store;
 pub mod timing;
 
