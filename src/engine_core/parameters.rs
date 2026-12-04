@@ -1,6 +1,8 @@
 //! Декодирование и загрузка подмножества параметров C `params_t`.
 
-use crate::timing::{ANGLE_MULTIPLIER, WheelTiming};
+#[cfg(feature = "fuel_inject")]
+use crate::timing::ANGLE_MULTIPLIER;
+use crate::timing::WheelTiming;
 
 use super::MAX_CKPS_CHANNELS;
 use super::ckps::CkpsConfig;

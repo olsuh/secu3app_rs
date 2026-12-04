@@ -331,6 +331,17 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 `avr-none` с построением `core` из установленного исходного кода Rust. Для
 тестов без стандартных возможностей обязательно задаётся Windows-цель.
 
+Путь к `avr-gcc` в `.cargo/config.toml` привязан к конкретной машине. На другой
+машине или в CI линкер переопределяется переменной окружения:
+
+```powershell
+$env:CARGO_TARGET_AVR_NONE_LINKER = "avr-gcc"
+cargo build-avr
+```
+
+В репозитории есть GitHub Actions (`.github/workflows/ci.yml`): форматирование,
+host-тесты с обоими наборами возможностей и AVR-сборка на Ubuntu.
+
 ### Чтение EEPROM ATmega1284P
 
 Модуль `eeprom` предоставляет чтение одного байта и непрерывного региона
@@ -350,6 +361,7 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Расчёт времени и очереди Timer1](src/timing.rs)
 - [CRC и проверка записи параметров](src/parameter_store.rs)
 - [Мастер-план переноса](AI_work/agent_master_plan_000.md)
+- [План первого выхода на железо](AI_work/hardware_bringup_plan.md)
 - [Журнал этапа 011](AI_work/agent_master_plan_011.md)
 - [Итог этапа 011](AI_work/Answer_011.md)
 - [Журнал этапа 012](AI_work/agent_master_plan_012.md)
@@ -396,6 +408,8 @@ cargo build --release --no-default-features --features avr-firmware -Zbuild-std=
 - [Итог этапа 032](AI_work/Answer_032.md)
 - [Журнал этапа 033](AI_work/agent_master_plan_033.md)
 - [Итог этапа 033](AI_work/Answer_033.md)
+- [Журнал этапа 034](AI_work/agent_master_plan_034.md)
+- [Итог этапа 034](AI_work/Answer_034.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

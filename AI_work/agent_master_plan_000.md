@@ -40,7 +40,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 
 ## 4. Текущее состояние
 
-Последний этап: **033** (`agent_master_plan_033.md`). История — в
+Последний этап: **034** (`agent_master_plan_034.md`). История — в
 `agent_master_plan_0NN.md`, краткие итоги — в `Answer_0NN.md`.
 Журнал этапа 005 не сохранился, есть только `Answer_005.md`.
 
@@ -50,6 +50,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   `target-cpu=atmega1284p`, AVR-GCC 16.1.0.
 - Host-тесты и AVR-сборки воспроизводимы; ELF `elf32-avr`, архитектура `avr:51`.
 - Host: 60 тестов с default features, 50 без default features.
+- CI `.github/workflows/ci.yml`: fmt, оба host-набора и AVR-сборка.
+- Неиспользуемые зависимости удалены; `Cargo.lock` сокращён на 185 строк.
 - `main.rs` — минимальный no_std entry point без фиктивных модулей.
 
 ### 4.2 Ядро и планирование
@@ -67,6 +69,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - CRC-16 `params_t`, карта `eeprom_data_t`, чтение EEPROM, ELPM/RAMPZ flash.
 - Загрузка CKPS-подмножества, startup policy EEPROM/flash, jumper PC2.
 - Параметры применяются атомарно; ошибки сохраняют прежнее состояние.
+- Профиль HEAD-исходника вычислен: `sizeof(params_t)=568`, payload 566,
+  CKPS 109…113, `param`=1. Дампы `Town_*` сняты другой версией: payload 576,
+  CKPS 108…112; профиль передаётся явно, а не берётся из HEAD.
 - Реальные offsets/адреса и вызов loader из `main.rs` не подключены.
 
 ### 4.4 Структура кода
@@ -76,6 +81,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - Отдельные модули: `timing.rs`, `parameter_store.rs`, `eeprom.rs`,
   `eeprom_layout.rs`, `flash.rs`, `jumper.rs`, `sensor_snapshot.rs`,
   `system_timer.rs`, `watchdog.rs`.
+- `sensor_snapshot` работает через PAC-регистры ADC; сырые адреса не
+  используются.
 
 
 ## 5. Очередь работ
@@ -83,20 +90,21 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | приоритет | задача | критерий готовности |
 |---|---|---|
 | P0 | Настроить и проверить Rust-toolchain/target для AVR | **Выполнено (002):** воспроизводимая AVR-сборка и `.elf` для ATmega1284P |
-| P0 | Timer2/Watchdog/ADC/CKPS baseline | **Выполнено (003, 009):** 10 ms Timer2, WDT API, ADC snapshot, Timer1 capture FIFO |
+| P0 | Timer2/Watchdog/ADC/CKPS baseline | **Выполнено (003, 009, 034):** 10 ms Timer2, WDT API, ADC snapshot через PAC, Timer1 capture FIFO |
 | P0 | Полный CKPS algorithm и engine state machine | **Выполнено для 60-2 (004, 010):** sync, recovered teeth, tooth-latch/angle, dwell/spark, START/IDLE/WORK; другие колёса — P2 |
 | P1 | Host-тестирование | **Выполнено (005/006):** core library, `test = false` для binary; 60/50 тестов |
+| P1 | CI и гигиена зависимостей | **Выполнено (034):** GitHub Actions fmt + host-тесты + AVR-сборка; неиспользуемые зависимости удалены |
 | P0 | Virtual 10 ms system timer и watchdog API | **Выполнено (003)** |
 | P0 | ADC и усреднение sensor values | **Частично (003):** sequential snapshot есть; scaled-значения и усреднение с C ещё не сверены |
 | P0 | CKPS/cam synchronization | **Выполнено для 60-2 (004, 010);** cam/hall/N+1 — P2 |
 | P0 | Engine state machine | **Выполнено (004)** |
 | P1 | Timing, injection и dwell | **Частично (010, 011):** планирование и преобразование параметров есть; runtime-настройки и outputs не подключены |
-| P1 | EEPROM/flash параметры и таблицы | **Частично (013–033):** CRC, layout, чтение, startup policy и атомарное применение есть; точный C-layout, таблицы, запись и вызов из `main.rs` — нет |
+| P1 | EEPROM/flash параметры и таблицы | **Частично (013–034):** CRC, layout, чтение, startup policy и атомарное применение есть; профиль HEAD и дампов `Town_*` вычислен, но таблицы, запись и вызов из `main.rs` — нет |
 | P1 | UART/protocol и suspended operations | Не начато |
 | P1 | Actuator control modules | Не начато |
 | P2 | Diagnostics, OBD, LTFT и optional modules | Не начато |
 | P2 | Differential verification и flash-image checks | Не начато |
-| **P0** | **Первый сквозной срез на железе** | **Следующая задача:** jumper → реальные EEPROM offsets → CKPS sync → один GPIO/канал на стенде |
+| **P0** | **Первый сквозной срез на железе** | **Следующая задача:** стенд по `AI_work/hardware_bringup_plan.md`: EEPROM → CKPS 60-2 → sync → одно событие зажигания на PD4 |
 
 
 ## 6. Rust Zero Cost

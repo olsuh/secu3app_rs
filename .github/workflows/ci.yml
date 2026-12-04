@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host:
+    name: Host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, rust-src
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Tests (default features)
+        run: cargo test --lib
+      - name: Tests (no default features)
+        run: cargo test --lib --no-default-features
+
+  avr:
+    name: AVR firmware
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: Install AVR toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-avr avr-libc
+      - name: Build firmware
+        run: cargo build --release --features avr-firmware -Zbuild-std=core --target avr-none
+        env:
+          # .cargo/config.toml contains a machine-specific linker path; the
+          # environment variable takes precedence and points at the CI toolchain.
+          CARGO_TARGET_AVR_NONE_LINKER: avr-gcc
