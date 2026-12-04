@@ -189,6 +189,123 @@ pub struct CkpsParameterSettings {
     pub injection_angle_spec: u8,
 }
 
+/// Смещения CKPS-полей внутри packed byte-record C `params_t`.
+///
+/// Значения не являются расчетным layout Rust: их должен дать сверенный
+/// `sizeof/offsetof` профиль того же C build. Смещения задают начала полей,
+/// а типы здесь определяют размер чтения.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CkpsParameterOffsets {
+    /// Смещение `ckps_cogs_btdc`.
+    pub cogs_btdc: u16,
+    /// Смещение `ckps_engine_cyl`.
+    pub engine_cyl: u16,
+    /// Смещение `ckps_cogs_num`.
+    pub cogs_num: u16,
+    /// Смещение `ckps_miss_num`.
+    pub miss_num: u16,
+    /// Смещение `ckps_mttf`.
+    pub mttf: u16,
+    #[cfg(feature = "fuel_inject")]
+    /// Смещение первого элемента `inj_timing[2]`.
+    pub inj_timing: u16,
+    #[cfg(feature = "fuel_inject")]
+    /// Смещение первого элемента `inj_timing_crk[2]`.
+    pub inj_timing_crk: u16,
+    #[cfg(feature = "fuel_inject")]
+    /// Смещение `inj_anglespec`.
+    pub inj_anglespec: u16,
+}
+
+/// Ошибка декодирования CKPS-подмножества из payload C `params_t`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CkpsParameterDecodeError {
+    /// Смещение поля выходит за границы переданного payload.
+    OffsetOutOfRange {
+        /// Смещение поля в payload.
+        offset: u16,
+        /// Требуемое число байт для данного поля.
+        size: u16,
+    },
+    /// Смещение или размер записи переполнил адресный тип.
+    AddressOverflow,
+}
+
+impl CkpsParameterSettings {
+    /// Декодирует CKPS-поля из уже валидированного payload C `params_t`.
+    ///
+    /// AVR/C `uint16_t` и `int16_t` читаются в little-endian порядке. Payload
+    /// должен быть полезной частью записи без завершающего двухбайтового CRC.
+    /// `skip_teeth` задаётся отдельно, поскольку исходный C не хранит это поле
+    /// как параметр `params_t`: для стандартного алгоритма это начальный захват,
+    /// а точное значение должен подтвердить исходный C-код/build.
+    pub fn decode(
+        payload: &[u8],
+        offsets: CkpsParameterOffsets,
+        skip_teeth: u16,
+    ) -> Result<Self, CkpsParameterDecodeError> {
+        let wheel_teeth = read_u8(payload, offsets.cogs_num)?;
+        let missing_teeth = read_u8(payload, offsets.miss_num)?;
+        let missing_threshold_factor = read_u16(payload, offsets.mttf)?;
+        let channel_count = read_u8(payload, offsets.engine_cyl)?;
+        let base_tdc_cog = read_u8(payload, offsets.cogs_btdc)?;
+
+        #[cfg(feature = "fuel_inject")]
+        let injection_timing_running_x16 = [
+            read_i16(payload, offsets.inj_timing)?,
+            read_i16(payload, offsets.inj_timing + 2)?,
+        ];
+        #[cfg(feature = "fuel_inject")]
+        let injection_timing_cranking_x16 = [
+            read_i16(payload, offsets.inj_timing_crk)?,
+            read_i16(payload, offsets.inj_timing_crk + 2)?,
+        ];
+        #[cfg(feature = "fuel_inject")]
+        let injection_angle_spec = read_u8(payload, offsets.inj_anglespec)?;
+
+        Ok(Self {
+            wheel_teeth,
+            missing_teeth,
+            skip_teeth,
+            missing_threshold_factor,
+            channel_count,
+            base_tdc_cog,
+            #[cfg(feature = "fuel_inject")]
+            injection_timing_running_x16,
+            #[cfg(feature = "fuel_inject")]
+            injection_timing_cranking_x16,
+            #[cfg(feature = "fuel_inject")]
+            injection_angle_spec,
+        })
+    }
+}
+
+fn read_u8(payload: &[u8], offset: u16) -> Result<u8, CkpsParameterDecodeError> {
+    let index = usize::from(offset);
+    payload
+        .get(index)
+        .copied()
+        .ok_or(CkpsParameterDecodeError::OffsetOutOfRange { offset, size: 1 })
+}
+
+fn read_u16(payload: &[u8], offset: u16) -> Result<u16, CkpsParameterDecodeError> {
+    let index = usize::from(offset);
+    let bytes = payload
+        .get(
+            index
+                ..index
+                    .checked_add(2)
+                    .ok_or(CkpsParameterDecodeError::AddressOverflow)?,
+        )
+        .ok_or(CkpsParameterDecodeError::OffsetOutOfRange { offset, size: 2 })?;
+    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+#[cfg(feature = "fuel_inject")]
+fn read_i16(payload: &[u8], offset: u16) -> Result<i16, CkpsParameterDecodeError> {
+    Ok(read_u16(payload, offset)? as i16)
+}
+
 impl CkpsParameterSettings {
     /// Проверяет геометрию и переводит её в конфигурацию декодера CKPS.
     pub fn ckps_config(&self) -> Result<CkpsConfig, CkpsParameterError> {
@@ -1225,6 +1342,75 @@ mod tests {
             #[cfg(feature = "fuel_inject")]
             injection_angle_spec: 0x21,
         }
+    }
+
+    #[cfg(feature = "fuel_inject")]
+    fn ckps_parameter_offsets() -> CkpsParameterOffsets {
+        CkpsParameterOffsets {
+            cogs_btdc: 4,
+            engine_cyl: 5,
+            cogs_num: 6,
+            miss_num: 7,
+            mttf: 8,
+            inj_timing: 10,
+            inj_timing_crk: 14,
+            inj_anglespec: 18,
+        }
+    }
+
+    #[cfg(not(feature = "fuel_inject"))]
+    fn ckps_parameter_offsets() -> CkpsParameterOffsets {
+        CkpsParameterOffsets {
+            cogs_btdc: 4,
+            engine_cyl: 5,
+            cogs_num: 6,
+            miss_num: 7,
+            mttf: 8,
+        }
+    }
+
+    #[test]
+    fn ckps_parameter_payload_decodes_little_endian_fields() {
+        let mut payload = [0u8; 19];
+        payload[4] = 20;
+        payload[5] = 4;
+        payload[6] = 60;
+        payload[7] = 2;
+        payload[8..10].copy_from_slice(&640u16.to_le_bytes());
+        #[cfg(feature = "fuel_inject")]
+        {
+            payload[10..12].copy_from_slice(&1600i16.to_le_bytes());
+            payload[12..14].copy_from_slice(&12800i16.to_le_bytes());
+            payload[14..16].copy_from_slice(&3200i16.to_le_bytes());
+            payload[16..18].copy_from_slice(&6400i16.to_le_bytes());
+            payload[18] = 0x21;
+        }
+
+        let settings =
+            CkpsParameterSettings::decode(&payload, ckps_parameter_offsets(), 12).unwrap();
+        assert_eq!(settings.base_tdc_cog, 20);
+        assert_eq!(settings.channel_count, 4);
+        assert_eq!(settings.wheel_teeth, 60);
+        assert_eq!(settings.missing_teeth, 2);
+        assert_eq!(settings.missing_threshold_factor, 640);
+        assert_eq!(settings.skip_teeth, 12);
+        #[cfg(feature = "fuel_inject")]
+        {
+            assert_eq!(settings.injection_timing_running_x16, [1600, 12800]);
+            assert_eq!(settings.injection_timing_cranking_x16, [3200, 6400]);
+            assert_eq!(settings.injection_angle_spec, 0x21);
+        }
+    }
+
+    #[test]
+    fn ckps_parameter_payload_rejects_truncated_field() {
+        let payload = [0u8; 9];
+        let mut offsets = ckps_parameter_offsets();
+        offsets.mttf = 8;
+        assert_eq!(
+            CkpsParameterSettings::decode(&payload, offsets, 12),
+            Err(CkpsParameterDecodeError::OffsetOutOfRange { offset: 8, size: 2 })
+        );
     }
 
     fn engine_at_tooth_seven() -> EngineCore {
