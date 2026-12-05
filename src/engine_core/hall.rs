@@ -53,6 +53,18 @@ pub enum HallEdge {
     Rising,
 }
 
+impl HallEdge {
+    /// Фронт, на котором сработал захват при текущем `ICES1`.
+    pub const fn from_rising_capture(rising: bool) -> Self {
+        if rising { Self::Rising } else { Self::Falling }
+    }
+
+    /// Значение `ICES1` для следующего захвата: всегда противоположный фронт.
+    pub const fn next_capture_rising(self) -> bool {
+        matches!(self, Self::Falling)
+    }
+}
+
 /// Ошибка конфигурации или расчёта трамблера.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HallError {
@@ -211,6 +223,14 @@ impl HallState {
     /// Признак измеренного периода.
     pub const fn has_period(&self) -> bool {
         self.period_measured
+    }
+
+    /// Признак рабочей синхронизации: период измерен и ошибки нет.
+    ///
+    /// После первого фронта период ещё не известен (`0xFFFF`), поэтому
+    /// синхронизация появляется только со второго опорного фронта.
+    pub const fn synchronized(&self) -> bool {
+        self.period_measured && self.stroke_period != 0xFFFF && !self.error
     }
 
     /// Признак зафиксированной ошибки.
@@ -411,6 +431,24 @@ mod tests {
             180 * ANGLE_MULTIPLIER as i32
         );
         assert_eq!(state.advance_angle(), 60 * ANGLE_MULTIPLIER as i16);
+    }
+
+    #[test]
+    fn edge_mapping_matches_ices1() {
+        assert_eq!(HallEdge::from_rising_capture(false), HallEdge::Falling);
+        assert_eq!(HallEdge::from_rising_capture(true), HallEdge::Rising);
+        assert!(HallEdge::Falling.next_capture_rising());
+        assert!(!HallEdge::Rising.next_capture_rising());
+    }
+
+    #[test]
+    fn synchronization_appears_after_second_reference_edge() {
+        let mut state = HallState::new(config());
+        state.on_edge(0, HallEdge::Falling);
+        assert!(!state.synchronized());
+
+        state.on_edge(4_000, HallEdge::Falling);
+        assert!(state.synchronized());
     }
 
     #[test]

@@ -54,6 +54,9 @@ realtime_tables = []
 deferred_crc = []
 elec_throttle = []
 hall_sync = []
+# Явная стендовая активация HALL_SYNC: захват Timer1 и выход PD4.
+# Обычная прошивка эту возможность не включает.
+bench_hall = ["hall_sync"]
 ckps_nplus1 = []
 split_angle = []
 hall_output = []

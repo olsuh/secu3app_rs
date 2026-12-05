@@ -40,7 +40,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 
 ## 4. Текущее состояние
 
-Последний этап: **036** (`agent_master_plan_036.md`). История — в
+Последний этап: **037** (`agent_master_plan_037.md`). История — в
 `agent_master_plan_0NN.md`, краткие итоги — в `Answer_0NN.md`.
 Журнал этапа 005 не сохранился, есть только `Answer_005.md`.
 
@@ -49,8 +49,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - P0 toolchain baseline: nightly, `avr-none`, `-Zbuild-std=core`,
   `target-cpu=atmega1284p`, AVR-GCC 16.1.0.
 - Host-тесты и AVR-сборки воспроизводимы; ELF `elf32-avr`, архитектура `avr:51`.
-- Host: 86 тестов с default features, 76 без default features.
-- CI `.github/workflows/ci.yml`: fmt, оба host-набора и AVR-сборка.
+- Host: 88 тестов с default features, 78 без default features.
+- CI `.github/workflows/ci.yml`: fmt, оба host-набора, AVR-сборка и
+  стендовая AVR-сборка с `bench_hall`.
 - Неиспользуемые зависимости удалены; `Cargo.lock` сокращён на 185 строк.
 - `main.rs` — минимальный no_std entry point без фиктивных модулей.
 
@@ -65,6 +66,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - Драйвер одного выхода зажигания `IgnitionOutput` и политика
   `IgnitionEnableConditions`; `PortD4IgnitionPin` для AVR. Выход не
   активируется без явной синхронизации и разрешения.
+- Стендовая возможность `bench_hall`: захват ICP1 для `HALL_SYNC`,
+  переключение `ICES1`, COMPA и PD4 прямо в прерывании. Штатная сборка
+  выход не активирует.
 - При `fuel_inject` — фаза по каналам и COMPB-планирование впрыска.
 - Engine state machine START/IDLE/WORK.
 - Все планировщики работают в bounded-очередях; overflow фиксируется fail-safe.
@@ -83,8 +87,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 ### 4.4 Структура кода
 
 - `engine_core/` разложен: `mod.rs` (фасад), `ckps.rs`, `hall.rs`,
-  `hall_ignition.rs`, `output.rs`, `parameters.rs`, `startup.rs`,
-  `injection.rs`, `ignition.rs`, `tests.rs`.
+  `hall_ignition.rs`, `output.rs`, `bench.rs` (только AVR + `bench_hall`),
+  `parameters.rs`, `startup.rs`, `injection.rs`, `ignition.rs`, `tests.rs`.
 - Отдельные модули: `timing.rs`, `parameter_store.rs`, `eeprom.rs`,
   `eeprom_layout.rs`, `flash.rs`, `jumper.rs`, `sensor_snapshot.rs`,
   `system_timer.rs`, `watchdog.rs`.
@@ -99,7 +103,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P0 | Настроить и проверить Rust-toolchain/target для AVR | **Выполнено (002):** воспроизводимая AVR-сборка и `.elf` для ATmega1284P |
 | P0 | Timer2/Watchdog/ADC/CKPS baseline | **Выполнено (003, 009, 034):** 10 ms Timer2, WDT API, ADC snapshot через PAC, Timer1 capture FIFO |
 | P0 | Полный CKPS algorithm и engine state machine | **Выполнено для 60-2 (004, 010):** sync, recovered teeth, tooth-latch/angle, dwell/spark, START/IDLE/WORK; другие колёса — P2 |
-| P1 | Host-тестирование | **Выполнено (005/006/035/036):** core library, `test = false` для binary; 86/76 тестов |
+| P1 | Host-тестирование | **Выполнено (005/006/035/036/037):** core library, `test = false` для binary; 88/78 тестов |
 | P1 | CI и гигиена зависимостей | **Выполнено (034):** GitHub Actions fmt + host-тесты + AVR-сборка; неиспользуемые зависимости удалены |
 | P0 | Virtual 10 ms system timer и watchdog API | **Выполнено (003)** |
 | P0 | ADC и усреднение sensor values | **Частично (003):** sequential snapshot есть; scaled-значения и усреднение с C ещё не сверены |
@@ -111,7 +115,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P1 | Actuator control modules | Не начато |
 | P2 | Diagnostics, OBD, LTFT и optional modules | Не начато |
 | P2 | Differential verification и flash-image checks | Не начато |
-| **P0** | **Первый сквозной срез на железе** | **Следующая задача:** подключить захват Timer1 для `HALL_SYNC` и явную активацию PD4, затем стенд по `AI_work/hardware_bringup_plan.md` |
+| **P0** | **Первый сквозной срез на железе** | **Следующая задача:** стенд по `AI_work/hardware_bringup_plan.md` со сборкой `bench_hall`: генератор → PD6, PD4 → светодиод, замер фронтов/dwell/искры |
 
 
 ## 6. Rust Zero Cost

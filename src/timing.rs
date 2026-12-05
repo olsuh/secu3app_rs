@@ -334,30 +334,58 @@ mod timer1_compare {
 
     #[avr_device::interrupt(atmega1284p)]
     fn TIMER1_COMPA() {
-        free(|cs| {
-            let dispatched = DISPATCHED.borrow(cs);
-            let mut completed = dispatched.borrow_mut();
-            if completed.is_full() {
-                DISPATCH_OVERFLOW.borrow(cs).set(true);
-                set_compare_a_enabled(false);
-                return;
-            }
+        #[cfg(feature = "bench_hall")]
+        {
+            // Стендовый трамблер: событие применяется к PD4 прямо в ISR,
+            // поэтому очередь DISPATCHED и главный цикл не участвуют.
+            let event = free(|cs| {
+                let scheduled = SCHEDULED.borrow(cs);
+                let mut queue = scheduled.borrow_mut();
+                let Some(event) = queue.pop() else {
+                    set_compare_a_enabled(false);
+                    return None;
+                };
 
-            let scheduled = SCHEDULED.borrow(cs);
-            let mut queue = scheduled.borrow_mut();
-            let Some(event) = queue.pop() else {
-                set_compare_a_enabled(false);
-                return;
-            };
-            let _ = completed.push(event);
-
-            if let Some(next) = queue.peek() {
-                let now = timer1().tcnt1().read().bits();
-                arm_compare_a(compare_register_value(now, next.deadline));
-            } else {
-                set_compare_a_enabled(false);
+                if let Some(next) = queue.peek() {
+                    let now = timer1().tcnt1().read().bits();
+                    arm_compare_a(compare_register_value(now, next.deadline));
+                } else {
+                    set_compare_a_enabled(false);
+                }
+                Some(event)
+            });
+            if let Some(event) = event {
+                crate::engine_core::bench::apply(event.action);
             }
-        });
+        }
+
+        #[cfg(not(feature = "bench_hall"))]
+        {
+            free(|cs| {
+                let dispatched = DISPATCHED.borrow(cs);
+                let mut completed = dispatched.borrow_mut();
+                if completed.is_full() {
+                    DISPATCH_OVERFLOW.borrow(cs).set(true);
+                    set_compare_a_enabled(false);
+                    return;
+                }
+
+                let scheduled = SCHEDULED.borrow(cs);
+                let mut queue = scheduled.borrow_mut();
+                let Some(event) = queue.pop() else {
+                    set_compare_a_enabled(false);
+                    return;
+                };
+                let _ = completed.push(event);
+
+                if let Some(next) = queue.peek() {
+                    let now = timer1().tcnt1().read().bits();
+                    arm_compare_a(compare_register_value(now, next.deadline));
+                } else {
+                    set_compare_a_enabled(false);
+                }
+            });
+        }
     }
 
     #[cfg(feature = "fuel_inject")]

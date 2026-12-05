@@ -44,6 +44,8 @@ use crate::timing::IgnitionEvent;
 use crate::timing::IgnitionQueue;
 use crate::timing::{IgnitionAction, QueueFull, WheelTiming};
 
+#[cfg(all(target_arch = "avr", feature = "bench_hall"))]
+pub mod bench;
 mod ckps;
 /// Декодер трамблера (`HALL_SYNC`) и управление накоплением (`DWELL_CONTROL`).
 ///
@@ -116,6 +118,7 @@ impl<const N: usize> CaptureQueue<N> {
         }
     }
 
+    #[cfg(any(not(target_arch = "avr"), not(feature = "bench_hall")))]
     fn push(&mut self, capture: u16) -> Result<(), QueueFull> {
         if N == 0 || self.len == N {
             return Err(QueueFull);
@@ -629,7 +632,7 @@ impl EngineCore {
     }
 }
 
-#[cfg(target_arch = "avr")]
+#[cfg(all(target_arch = "avr", not(feature = "bench_hall")))]
 fn timer1_registers() -> &'static avr_device::atmega1284p::tc1::RegisterBlock {
     unsafe { &*avr_device::atmega1284p::TC1::ptr() }
 }
@@ -642,7 +645,7 @@ fn clear_ckps_captures() {
     });
 }
 
-#[cfg(target_arch = "avr")]
+#[cfg(all(target_arch = "avr", not(feature = "bench_hall")))]
 pub fn init_ckps_capture() {
     const ICNC1: u8 = 1 << 7;
     const ICES1: u8 = 1 << 6;
@@ -661,7 +664,7 @@ pub fn init_ckps_capture() {
         .modify(|reader, writer| unsafe { writer.bits(reader.bits() | ICIE1) });
 }
 
-#[cfg(target_arch = "avr")]
+#[cfg(all(target_arch = "avr", not(feature = "bench_hall")))]
 #[avr_device::interrupt(atmega1284p)]
 fn TIMER1_CAPT() {
     let capture = timer1_registers().icr1().read().bits();
