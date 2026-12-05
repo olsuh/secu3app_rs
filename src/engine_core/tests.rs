@@ -1,5 +1,7 @@
 use super::*;
-use crate::timing::{ANGLE_MULTIPLIER, IgnitionAction, QueueFull, WheelTiming};
+#[cfg(feature = "fuel_inject")]
+use crate::timing::ANGLE_MULTIPLIER;
+use crate::timing::{IgnitionAction, QueueFull, WheelTiming};
 
 #[test]
 fn engine_tracks_ckps_startup_status_without_loading_parameters() {
@@ -966,6 +968,117 @@ fn bench_ckps_demo_schedule_is_valid_for_default_wheel() {
                 dead_time_ticks: 156,
             })
     );
+}
+
+#[test]
+fn snapshot_reflects_engine_state_and_faults() {
+    let mut engine = EngineCore::new();
+    engine.mode = EngineMode::Work;
+    engine.cog = 123;
+    engine.cog360 = 45;
+    engine.rpm = 2_400;
+    engine.ckps.synchronized = true;
+    engine.ckps.advance_angle = 480;
+    engine.ckps.enable_ignition(true);
+
+    let snapshot = engine.snapshot(EngineFaults {
+        capture_overflow: true,
+        timed_event_overflow: false,
+        stopped: false,
+    });
+    assert_eq!(snapshot.mode, EngineMode::Work);
+    assert_eq!(snapshot.cog, 123);
+    assert_eq!(snapshot.cog360, 45);
+    assert_eq!(snapshot.rpm, 2_400);
+    assert!(snapshot.synchronized);
+    assert_eq!(snapshot.advance_angle, 480);
+    assert!(snapshot.ignition_enabled);
+    assert!(snapshot.capture_overflow);
+    assert!(snapshot.faulted());
+    assert!(!snapshot.output_allowed());
+
+    let clean = engine.snapshot(EngineFaults::default());
+    assert!(!clean.faulted());
+    assert!(clean.output_allowed());
+
+    engine.ckps.error = true;
+    assert!(!engine.snapshot(EngineFaults::default()).output_allowed());
+}
+
+#[test]
+fn debug_frame_round_trips_snapshot() {
+    let snapshot = EngineStateSnapshot {
+        mode: EngineMode::Idle,
+        cog: 0x1234,
+        cog360: 0x005a,
+        rpm: 3_600,
+        synchronized: true,
+        advance_angle: -120,
+        ignition_enabled: true,
+        decoder_error: false,
+        schedule_failed: true,
+        capture_overflow: false,
+        timed_event_overflow: true,
+        stopped: false,
+    };
+
+    let frame = DebugFrame::encode(&snapshot);
+    let bytes = frame.as_bytes();
+    assert_eq!(bytes[0], DEBUG_FRAME_MAGIC);
+    assert_eq!(bytes[1], DEBUG_FRAME_VERSION);
+    assert_eq!(bytes.len(), DEBUG_FRAME_LEN);
+    assert_eq!(DebugFrame::decode(bytes), Ok(snapshot));
+}
+
+#[test]
+fn debug_frame_rejects_invalid_frames() {
+    let snapshot = EngineCore::new().snapshot(EngineFaults::default());
+    let frame = DebugFrame::encode(&snapshot);
+    let bytes = *frame.as_bytes();
+
+    assert_eq!(
+        DebugFrame::decode(&bytes[..DEBUG_FRAME_LEN - 1]),
+        Err(DebugFrameError::TooShort)
+    );
+
+    let mut bad_magic = bytes;
+    bad_magic[0] ^= 0xff;
+    assert_eq!(
+        DebugFrame::decode(&bad_magic),
+        Err(DebugFrameError::BadMagic)
+    );
+
+    let mut bad_version = bytes;
+    bad_version[1] = DEBUG_FRAME_VERSION + 1;
+    assert_eq!(
+        DebugFrame::decode(&bad_version),
+        Err(DebugFrameError::BadVersion)
+    );
+
+    let mut bad_mode = bytes;
+    bad_mode[2] = 3;
+    let mode_crc = crate::parameter_store::crc16(&bad_mode[..DEBUG_FRAME_LEN - 2]);
+    bad_mode[DEBUG_FRAME_LEN - 2..].copy_from_slice(&mode_crc.to_le_bytes());
+    assert_eq!(
+        DebugFrame::decode(&bad_mode),
+        Err(DebugFrameError::InvalidMode(3))
+    );
+
+    let mut unknown_flags = bytes;
+    unknown_flags[3] |= 0x80;
+    let flags_crc = crate::parameter_store::crc16(&unknown_flags[..DEBUG_FRAME_LEN - 2]);
+    unknown_flags[DEBUG_FRAME_LEN - 2..].copy_from_slice(&flags_crc.to_le_bytes());
+    assert_eq!(
+        DebugFrame::decode(&unknown_flags),
+        Err(DebugFrameError::UnknownFlags)
+    );
+
+    let mut corrupt = bytes;
+    corrupt[4] ^= 0x01;
+    assert!(matches!(
+        DebugFrame::decode(&corrupt),
+        Err(DebugFrameError::ChecksumMismatch { .. })
+    ));
 }
 
 #[test]

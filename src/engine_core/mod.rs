@@ -54,6 +54,7 @@ pub mod bench_ckps;
 ))]
 pub(crate) mod bench_output;
 mod ckps;
+pub mod debug_frame;
 /// Декодер трамблера (`HALL_SYNC`) и управление накоплением (`DWELL_CONTROL`).
 ///
 /// На хосте модуль компилируется всегда, чтобы поведение было покрыто
@@ -73,12 +74,16 @@ mod injection;
 ))]
 mod output;
 mod parameters;
+pub mod snapshot;
 mod startup;
 #[cfg(test)]
 mod tests;
 
 pub use ckps::{
     CkpsConfig, CkpsScheduleApplication, CkpsScheduleApplicationError, CkpsState, PlannedTimerEvent,
+};
+pub use debug_frame::{
+    DEBUG_FRAME_LEN, DEBUG_FRAME_MAGIC, DEBUG_FRAME_VERSION, DebugFrame, DebugFrameError,
 };
 #[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
 pub use hall::{HallConfig, HallEdge, HallError, HallEvent, HallOutput, HallState};
@@ -105,6 +110,7 @@ pub use parameters::{
     CkpsParameterDecodeError, CkpsParameterError, CkpsParameterLoadConfig, CkpsParameterLoadError,
     CkpsParameterOffsets, CkpsParameterSettings, EngineCkpsLoadError,
 };
+pub use snapshot::{EngineFaults, EngineStateSnapshot};
 pub use startup::{
     CkpsStartupLoadConfig, CkpsStartupLoadError, CkpsStartupLoadResult, CkpsStartupPolicyLoadError,
     CkpsStartupPolicySnapshot, CkpsStartupSourcePolicy, CkpsStartupStatus,
@@ -641,6 +647,28 @@ impl EngineCore {
             schedule_failed: self.ckps.schedule_failed(),
             capture_overflow,
             stopped,
+        }
+    }
+
+    /// Собирает переносимый снимок состояния двигателя.
+    ///
+    /// Метод ничего не переключает и не читает EEPROM. Флаги переполнений и
+    /// остановки передаются явно через [`EngineFaults`], потому что на AVR они
+    /// живут в статике прерываний, а на хосте очередей нет.
+    pub fn snapshot(&self, faults: EngineFaults) -> EngineStateSnapshot {
+        EngineStateSnapshot {
+            mode: self.mode,
+            cog: self.cog,
+            cog360: u16::from(self.cog360),
+            rpm: self.rpm,
+            synchronized: self.ckps.synchronized,
+            advance_angle: self.ckps.advance_angle,
+            ignition_enabled: self.ckps.ignition_enabled,
+            decoder_error: self.ckps.error,
+            schedule_failed: self.ckps.schedule_failed(),
+            capture_overflow: faults.capture_overflow,
+            timed_event_overflow: faults.timed_event_overflow,
+            stopped: faults.stopped,
         }
     }
 

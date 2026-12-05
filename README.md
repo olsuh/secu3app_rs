@@ -259,6 +259,20 @@ cargo build --release --no-default-features `
 `bench_hall` и `bench_ckps` взаимоисключающие: обе возможности пытаются
 управлять одним PD4.
 
+### Отладочный снимок состояния и кадр
+
+`EngineCore::snapshot(EngineFaults)` собирает переносимый
+`EngineStateSnapshot`: режим, `cog`, `cog360`, `rpm`, синхронизацию, угол,
+разрешение зажигания и признаки отказов. Метод ничего не переключает и не
+читает EEPROM; флаги переполнений и остановки передаются явно, поэтому снимок
+одинаково работает на хосте и на AVR.
+
+`DebugFrame` кодирует снимок в кадр фиксированной длины 20 байт с magic,
+версией, битовыми флагами и CRC-16. `DebugFrame::decode` проверяет magic,
+версию, неизвестные флаги и CRC. Транспорт (UART или отдельный пин) пока не
+подключён: этап 039 добавляет только формат и host-тесты, физические выходы не
+затрагиваются.
+
 ### Конфигурация впрыска
 
 При feature `fuel_inject` поле C `inj_config[2]` декодируется для бензина и
@@ -459,6 +473,8 @@ host-тесты с обоими наборами возможностей и AVR
 - [Стендовый захват Timer1 и PD4 для трамблера](src/engine_core/bench.rs)
 - [Стендовый срез CKPS 60-2 → PD4](src/engine_core/bench_ckps.rs)
 - [Общий стендовый драйвер PD4](src/engine_core/bench_output.rs)
+- [Снимок состояния двигателя](src/engine_core/snapshot.rs)
+- [Отладочный кадр с CRC](src/engine_core/debug_frame.rs)
 - [Параметры CKPS](src/engine_core/parameters.rs)
 - [Startup policy](src/engine_core/startup.rs)
 - [Расчёт карты EEPROM](src/eeprom_layout.rs)
@@ -523,6 +539,8 @@ host-тесты с обоими наборами возможностей и AVR
 - [Итог этапа 037](AI_work/Answer_037.md)
 - [Журнал этапа 038](AI_work/agent_master_plan_038.md)
 - [Итог этапа 038](AI_work/Answer_038.md)
+- [Журнал этапа 039](AI_work/agent_master_plan_039.md)
+- [Итог этапа 039](AI_work/Answer_039.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

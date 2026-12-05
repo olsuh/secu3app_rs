@@ -40,7 +40,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 
 ## 4. Текущее состояние
 
-Последний этап: **038** (`agent_master_plan_038.md`). История — в
+Последний этап: **039** (`agent_master_plan_039.md`). История — в
 `agent_master_plan_0NN.md`, краткие итоги — в `Answer_0NN.md`.
 Журнал этапа 005 не сохранился, есть только `Answer_005.md`.
 
@@ -49,7 +49,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - P0 toolchain baseline: nightly, `avr-none`, `-Zbuild-std=core`,
   `target-cpu=atmega1284p`, AVR-GCC 16.1.0.
 - Host-тесты и AVR-сборки воспроизводимы; ELF `elf32-avr`, архитектура `avr:51`.
-- Host: 90 тестов с default features, 80 без default features.
+- Host: 93 теста с default features, 83 без default features.
 - CI `.github/workflows/ci.yml`: fmt, оба host-набора, AVR-сборка и
   стендовые AVR-сборки с `bench_hall` и `bench_ckps`.
 - Неиспользуемые зависимости удалены; `Cargo.lock` сокращён на 185 строк.
@@ -78,6 +78,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - Все планировщики работают в bounded-очередях; overflow фиксируется fail-safe.
 - Штатные выходы зажигания и форсунок не подключены; PD4 доступен только в
   явных стендовых сборках `bench_hall` и `bench_ckps`.
+- `EngineStateSnapshot` и `EngineFaults` собирают переносимый снимок
+  состояния; `DebugFrame` кодирует его в кадр фиксированной длины с CRC-16.
+  Транспорт (UART/пин) ещё не подключён, физических выходов этап не трогает.
 
 ### 4.3 Параметры и хранение
 
@@ -94,7 +97,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - `engine_core/` разложен: `mod.rs` (фасад), `ckps.rs`, `hall.rs`,
   `hall_ignition.rs`, `output.rs`, `bench_output.rs`, `bench.rs` (только AVR +
   `bench_hall`), `bench_ckps.rs` (только AVR + `bench_ckps`),
-  `parameters.rs`, `startup.rs`, `injection.rs`, `ignition.rs`, `tests.rs`.
+  `snapshot.rs`, `debug_frame.rs`, `parameters.rs`, `startup.rs`,
+  `injection.rs`, `ignition.rs`, `tests.rs`.
 - Отдельные модули: `timing.rs`, `parameter_store.rs`, `eeprom.rs`,
   `eeprom_layout.rs`, `flash.rs`, `jumper.rs`, `sensor_snapshot.rs`,
   `system_timer.rs`, `watchdog.rs`.
@@ -109,7 +113,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P0 | Настроить и проверить Rust-toolchain/target для AVR | **Выполнено (002):** воспроизводимая AVR-сборка и `.elf` для ATmega1284P |
 | P0 | Timer2/Watchdog/ADC/CKPS baseline | **Выполнено (003, 009, 034):** 10 ms Timer2, WDT API, ADC snapshot через PAC, Timer1 capture FIFO |
 | P0 | Полный CKPS algorithm и engine state machine | **Выполнено для 60-2 (004, 010):** sync, recovered teeth, tooth-latch/angle, dwell/spark, START/IDLE/WORK; другие колёса — P2 |
-| P1 | Host-тестирование | **Выполнено (005/006/035–038):** core library, `test = false` для binary; 90/80 тестов |
+| P1 | Host-тестирование | **Выполнено (005/006/035–039):** core library, `test = false` для binary; 93/83 теста |
 | P1 | CI и гигиена зависимостей | **Выполнено (034):** GitHub Actions fmt + host-тесты + AVR-сборка; неиспользуемые зависимости удалены |
 | P0 | Virtual 10 ms system timer и watchdog API | **Выполнено (003)** |
 | P0 | ADC и усреднение sensor values | **Частично (003):** sequential snapshot есть; scaled-значения и усреднение с C ещё не сверены |
@@ -117,6 +121,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P0 | Engine state machine | **Выполнено (004)** |
 | P1 | Timing, injection и dwell | **Частично (010, 011, 035–038):** планирование, `DWELL_CONTROL`, драйвер выхода, политика разрешения и стендовый PD4 есть; runtime-настройки и штатные выходы не подключены |
 | P1 | EEPROM/flash параметры и таблицы | **Частично (013–034):** CRC, layout, чтение, startup policy и атомарное применение есть; профиль HEAD и дампов `Town_*` вычислен, но таблицы, запись и вызов из `main.rs` — нет |
+| P1 | Отладочный вывод состояния | **Частично (039):** `EngineStateSnapshot` и `DebugFrame` с CRC готовы и покрыты host-тестами; транспорт UART/пин не подключён |
 | P1 | UART/protocol и suspended operations | Не начато |
 | P1 | Actuator control modules | Не начато |
 | P2 | Diagnostics, OBD, LTFT и optional modules | Не начато |
