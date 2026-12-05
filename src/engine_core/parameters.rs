@@ -108,6 +108,138 @@ pub struct CkpsParameterOffsets {
     pub inj_config: u16,
 }
 
+/// Смещения CKPS-полей в C `params_t` прошивки SECU-3 v4.9 (2022).
+///
+/// В этой версии поле `ckps_mttf` ещё отсутствует: порог пропуска задаётся
+/// формулой исходного C `miss_num == 3 ? 3.0 * p : (miss_num + 0.5) * p`.
+/// Для колеса 60-2 это 2,5 периода, то есть Q8-множитель 640.
+///
+/// Смещения сняты с `sources/tables.h` коммита `91569f4` (2022-01-03),
+/// ближайшего к сборке `SECU-3 firmware v4.9. Build [Jan 17 2022]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CkpsParameterOffsetsV49 {
+    /// Смещение `ckps_cogs_btdc`.
+    pub cogs_btdc: u16,
+    /// Смещение `ckps_engine_cyl`.
+    pub engine_cyl: u16,
+    /// Смещение `ckps_cogs_num`.
+    pub cogs_num: u16,
+    /// Смещение `ckps_miss_num`.
+    pub miss_num: u16,
+    /// Смещение `ckps_ignit_cogs`.
+    pub ignit_cogs: u16,
+    #[cfg(feature = "fuel_inject")]
+    /// Смещение первого элемента `inj_timing[2]`.
+    pub inj_timing: u16,
+    #[cfg(feature = "fuel_inject")]
+    /// Смещение первого элемента `inj_timing_crk[2]`.
+    pub inj_timing_crk: u16,
+    #[cfg(feature = "fuel_inject")]
+    /// Смещение `inj_anglespec`.
+    pub inj_anglespec: u16,
+    #[cfg(feature = "fuel_inject")]
+    /// Смещение первого элемента `inj_config[2]`.
+    pub inj_config: u16,
+}
+
+impl CkpsParameterOffsetsV49 {
+    /// Приводит legacy-смещения к общему типу, подставляя неиспользуемый `mttf`.
+    ///
+    /// `decode_fields` не читает поле `mttf`, а получает порог отдельным
+    /// значением, поэтому нулевое смещение здесь никогда не адресуется.
+    fn as_offsets_without_mttf(self) -> CkpsParameterOffsets {
+        CkpsParameterOffsets {
+            cogs_btdc: self.cogs_btdc,
+            engine_cyl: self.engine_cyl,
+            cogs_num: self.cogs_num,
+            miss_num: self.miss_num,
+            mttf: 0,
+            ignit_cogs: self.ignit_cogs,
+            #[cfg(feature = "fuel_inject")]
+            inj_timing: self.inj_timing,
+            #[cfg(feature = "fuel_inject")]
+            inj_timing_crk: self.inj_timing_crk,
+            #[cfg(feature = "fuel_inject")]
+            inj_anglespec: self.inj_anglespec,
+            #[cfg(feature = "fuel_inject")]
+            inj_config: self.inj_config,
+        }
+    }
+}
+
+/// Проверенный профиль реальной прошивки SECU-3 v4.9 и её EEPROM-дампа.
+///
+/// Профиль описывает только layout и значения по умолчанию для полей, которых
+/// нет в `params_t`. Он не включает загрузку параметров в штатной прошивке.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CkpsLegacyParameterProfile {
+    /// Смещение и размер C `params_t` внутри EEPROM.
+    pub record: crate::parameter_store::ParameterRecordConfig,
+    /// Смещения CKPS-полей версии v4.9.
+    pub offsets: CkpsParameterOffsetsV49,
+    /// Q8-множитель порога пропуска, заданный формулой v4.9.
+    pub missing_threshold_factor: u16,
+    /// Начальное число зубьев до поиска пропуска (`fw_data.exdata.ckps_skip_trig`).
+    pub skip_teeth: u16,
+}
+
+impl CkpsLegacyParameterProfile {
+    /// Профиль дампов `Town_*`: запись с EEPROM offset 1, payload 576 байт.
+    ///
+    /// `skip_teeth = 5` — значение по умолчанию из `sources/tables.c` v4.9.
+    /// Оно не входит в `params_t`, поэтому при необходимости его можно
+    /// переопределить, собрав свой `CkpsLegacyParameterProfile`.
+    pub const TOWN_V49: Self = Self {
+        record: crate::parameter_store::ParameterRecordConfig {
+            offset: 1,
+            payload_size: 576,
+        },
+        offsets: CkpsParameterOffsetsV49 {
+            cogs_btdc: 108,
+            engine_cyl: 110,
+            cogs_num: 111,
+            miss_num: 112,
+            ignit_cogs: 109,
+            #[cfg(feature = "fuel_inject")]
+            inj_timing: 271,
+            #[cfg(feature = "fuel_inject")]
+            inj_timing_crk: 281,
+            #[cfg(feature = "fuel_inject")]
+            inj_anglespec: 321,
+            #[cfg(feature = "fuel_inject")]
+            inj_config: 231,
+        },
+        missing_threshold_factor: 640,
+        skip_teeth: 5,
+    };
+
+    /// Декодирует CKPS-подмножество из уже проверенного payload v4.9.
+    pub fn decode(self, payload: &[u8]) -> Result<CkpsParameterSettings, CkpsParameterDecodeError> {
+        CkpsParameterSettings::decode_fields(
+            payload,
+            self.offsets.as_offsets_without_mttf(),
+            self.skip_teeth,
+            self.missing_threshold_factor,
+        )
+    }
+
+    /// Загружает запись v4.9 через назначенный reader и проверяет CRC.
+    ///
+    /// Настройки не применяются к движку: функция только читает и декодирует.
+    pub fn load<E, F>(
+        self,
+        record: &mut [u8],
+        read_byte: F,
+    ) -> Result<CkpsParameterSettings, CkpsParameterLoadError<E>>
+    where
+        F: FnMut(u16) -> Result<u8, E>,
+    {
+        let payload = crate::parameter_store::load_parameter_record(self.record, record, read_byte)
+            .map_err(map_parameter_load_error)?;
+        self.decode(payload).map_err(CkpsParameterLoadError::Decode)
+    }
+}
+
 /// Ошибка декодирования CKPS-подмножества из payload C `params_t`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CkpsParameterDecodeError {
@@ -171,18 +303,7 @@ impl CkpsParameterSettings {
     {
         let payload =
             crate::parameter_store::load_parameter_record(config.record, record, read_byte)
-                .map_err(|error| match error {
-                    crate::parameter_store::ParameterLoadError::Read(error) => {
-                        CkpsParameterLoadError::Read(error)
-                    }
-                    crate::parameter_store::ParameterLoadError::Record(error) => {
-                        CkpsParameterLoadError::Record(error)
-                    }
-                    crate::parameter_store::ParameterLoadError::AddressOverflow
-                    | crate::parameter_store::ParameterLoadError::BufferTooSmall => {
-                        CkpsParameterLoadError::AddressOrBuffer
-                    }
-                })?;
+                .map_err(map_parameter_load_error)?;
 
         Self::decode(payload, config.offsets, config.skip_teeth)
             .map_err(CkpsParameterLoadError::Decode)
@@ -200,9 +321,22 @@ impl CkpsParameterSettings {
         offsets: CkpsParameterOffsets,
         skip_teeth: u16,
     ) -> Result<Self, CkpsParameterDecodeError> {
+        let missing_threshold_factor = read_u16(payload, offsets.mttf)?;
+        Self::decode_fields(payload, offsets, skip_teeth, missing_threshold_factor)
+    }
+
+    /// Общая часть декодирования, где порог пропуска уже известен.
+    ///
+    /// Нужна legacy-профилю v4.9, в котором `ckps_mttf` отсутствует и порог
+    /// берётся из формулы исходного C.
+    fn decode_fields(
+        payload: &[u8],
+        offsets: CkpsParameterOffsets,
+        skip_teeth: u16,
+        missing_threshold_factor: u16,
+    ) -> Result<Self, CkpsParameterDecodeError> {
         let wheel_teeth = read_u8(payload, offsets.cogs_num)?;
         let missing_teeth = read_u8(payload, offsets.miss_num)?;
-        let missing_threshold_factor = read_u16(payload, offsets.mttf)?;
         let channel_count = read_u8(payload, offsets.engine_cyl)?;
         let base_tdc_cog = read_u8(payload, offsets.cogs_btdc)?;
         let ignition_cogs = read_u8(payload, offsets.ignit_cogs)?;
@@ -242,6 +376,23 @@ impl CkpsParameterSettings {
             #[cfg(feature = "fuel_inject")]
             injection_config,
         })
+    }
+}
+
+fn map_parameter_load_error<E>(
+    error: crate::parameter_store::ParameterLoadError<E>,
+) -> CkpsParameterLoadError<E> {
+    match error {
+        crate::parameter_store::ParameterLoadError::Read(error) => {
+            CkpsParameterLoadError::Read(error)
+        }
+        crate::parameter_store::ParameterLoadError::Record(error) => {
+            CkpsParameterLoadError::Record(error)
+        }
+        crate::parameter_store::ParameterLoadError::AddressOverflow
+        | crate::parameter_store::ParameterLoadError::BufferTooSmall => {
+            CkpsParameterLoadError::AddressOrBuffer
+        }
     }
 }
 

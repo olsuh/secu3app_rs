@@ -1281,3 +1281,77 @@ fn injection_midpoint_requires_a_measured_period() {
         Err(InjectionScheduleError::PeriodUnavailable)
     );
 }
+
+#[test]
+fn town_v49_profile_decodes_real_60_2_dump() {
+    const RECORD: &[u8] = include_bytes!("testdata/town_003_params.bin");
+    let mut record = [0u8; 578];
+    let settings = CkpsLegacyParameterProfile::TOWN_V49
+        .load(&mut record, |address| {
+            Ok::<u8, ()>(RECORD[usize::from(address)])
+        })
+        .expect("CRC и поля реального дампа Town_003 должны декодироваться");
+
+    assert_eq!(settings.wheel_teeth, 60);
+    assert_eq!(settings.missing_teeth, 2);
+    assert_eq!(settings.channel_count, 4);
+    assert_eq!(settings.base_tdc_cog, 20);
+    assert_eq!(settings.ignition_cogs, 10);
+    assert_eq!(settings.skip_teeth, 5);
+    assert_eq!(settings.missing_threshold_factor, 640);
+    #[cfg(feature = "fuel_inject")]
+    {
+        assert_eq!(settings.injection_timing_running_x16, [0, 0]);
+        assert_eq!(settings.injection_timing_cranking_x16, [0, 0]);
+        assert_eq!(settings.injection_angle_spec, 0);
+        assert_eq!(settings.injection_config, [0x12, 0x12]);
+    }
+
+    let config = settings.ckps_config().unwrap();
+    assert_eq!(config.wheel_teeth, 60);
+    assert_eq!(config.missing_teeth, 2);
+    assert_eq!(config.skip_teeth, 5);
+    assert_eq!(config.missing_threshold_factor, 640);
+    assert_eq!(config.ignition_cogs, 10);
+}
+
+#[test]
+fn town_v49_profile_decodes_real_distributor_dump_and_rejects_it_as_ckps() {
+    const RECORD: &[u8] = include_bytes!("testdata/town_0060_params.bin");
+    let mut record = [0u8; 578];
+    let settings = CkpsLegacyParameterProfile::TOWN_V49
+        .load(&mut record, |address| {
+            Ok::<u8, ()>(RECORD[usize::from(address)])
+        })
+        .expect("CRC и поля реального дампа Town_0060 должны декодироваться");
+
+    assert_eq!(settings.wheel_teeth, 4);
+    assert_eq!(settings.missing_teeth, 0);
+    assert_eq!(settings.channel_count, 4);
+    assert_eq!(settings.base_tdc_cog, 1);
+    assert_eq!(settings.ignition_cogs, 10);
+    assert_eq!(
+        settings.ckps_config(),
+        Err(CkpsParameterError::UnsupportedWheelGeometry)
+    );
+}
+
+#[test]
+fn town_v49_profile_rejects_corrupted_dump_crc() {
+    const RECORD: &[u8] = include_bytes!("testdata/town_003_params.bin");
+    let mut record = [0u8; 578];
+    let result = CkpsLegacyParameterProfile::TOWN_V49.load(&mut record, |address| {
+        let mut byte = RECORD[usize::from(address)];
+        if address == 1 {
+            byte ^= 0xff;
+        }
+        Ok::<u8, ()>(byte)
+    });
+
+    assert!(matches!(
+        result,
+        Err(CkpsParameterLoadError::Record(
+            crate::parameter_store::ParameterRecordError::ChecksumMismatch { .. }
+        ))
+    ));
+}

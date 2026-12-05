@@ -40,7 +40,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 
 ## 4. Текущее состояние
 
-Последний этап: **039** (`agent_master_plan_039.md`). История — в
+Последний этап: **040** (`agent_master_plan_040.md`). История — в
 `agent_master_plan_0NN.md`, краткие итоги — в `Answer_0NN.md`.
 Журнал этапа 005 не сохранился, есть только `Answer_005.md`.
 
@@ -49,7 +49,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - P0 toolchain baseline: nightly, `avr-none`, `-Zbuild-std=core`,
   `target-cpu=atmega1284p`, AVR-GCC 16.1.0.
 - Host-тесты и AVR-сборки воспроизводимы; ELF `elf32-avr`, архитектура `avr:51`.
-- Host: 93 теста с default features, 83 без default features.
+- Host: 96 тестов с default features, 86 без default features.
 - CI `.github/workflows/ci.yml`: fmt, оба host-набора, AVR-сборка и
   стендовые AVR-сборки с `bench_hall` и `bench_ckps`.
 - Неиспользуемые зависимости удалены; `Cargo.lock` сокращён на 185 строк.
@@ -90,6 +90,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - Профиль HEAD-исходника вычислен: `sizeof(params_t)=568`, payload 566,
   CKPS 109…113, `param`=1. Дампы `Town_*` сняты другой версией: payload 576,
   CKPS 108…112; профиль передаётся явно, а не берётся из HEAD.
+- Профиль v4.9 подтверждён историческим `tables.h` (`91569f4`): запись 1/576,
+  поля 108…112, `ckps_mttf` отсутствует. `CkpsLegacyParameterProfile::TOWN_V49`
+  задаёт порог 640 и `skip_teeth=5`; CRC пяти реальных дампов совпадает.
 - Реальные offsets/адреса и вызов loader из `main.rs` не подключены.
 
 ### 4.4 Структура кода
@@ -98,7 +101,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
   `hall_ignition.rs`, `output.rs`, `bench_output.rs`, `bench.rs` (только AVR +
   `bench_hall`), `bench_ckps.rs` (только AVR + `bench_ckps`),
   `snapshot.rs`, `debug_frame.rs`, `parameters.rs`, `startup.rs`,
-  `injection.rs`, `ignition.rs`, `tests.rs`.
+  `injection.rs`, `ignition.rs`, `tests.rs`; `testdata/` хранит первые 579 байт
+  реальных дампов `Town_003`/`Town_0060` для host-тестов профиля v4.9.
 - Отдельные модули: `timing.rs`, `parameter_store.rs`, `eeprom.rs`,
   `eeprom_layout.rs`, `flash.rs`, `jumper.rs`, `sensor_snapshot.rs`,
   `system_timer.rs`, `watchdog.rs`.
@@ -113,20 +117,20 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P0 | Настроить и проверить Rust-toolchain/target для AVR | **Выполнено (002):** воспроизводимая AVR-сборка и `.elf` для ATmega1284P |
 | P0 | Timer2/Watchdog/ADC/CKPS baseline | **Выполнено (003, 009, 034):** 10 ms Timer2, WDT API, ADC snapshot через PAC, Timer1 capture FIFO |
 | P0 | Полный CKPS algorithm и engine state machine | **Выполнено для 60-2 (004, 010):** sync, recovered teeth, tooth-latch/angle, dwell/spark, START/IDLE/WORK; другие колёса — P2 |
-| P1 | Host-тестирование | **Выполнено (005/006/035–039):** core library, `test = false` для binary; 93/83 теста |
+| P1 | Host-тестирование | **Выполнено (005/006/035–040):** core library, `test = false` для binary; 96/86 тестов |
 | P1 | CI и гигиена зависимостей | **Выполнено (034):** GitHub Actions fmt + host-тесты + AVR-сборка; неиспользуемые зависимости удалены |
 | P0 | Virtual 10 ms system timer и watchdog API | **Выполнено (003)** |
 | P0 | ADC и усреднение sensor values | **Частично (003):** sequential snapshot есть; scaled-значения и усреднение с C ещё не сверены |
 | P0 | CKPS/cam synchronization | **Выполнено для 60-2 (004, 010) и HALL_SYNC-трамблера (035);** cam/N+1 — P2 |
 | P0 | Engine state machine | **Выполнено (004)** |
 | P1 | Timing, injection и dwell | **Частично (010, 011, 035–038):** планирование, `DWELL_CONTROL`, драйвер выхода, политика разрешения и стендовый PD4 есть; runtime-настройки и штатные выходы не подключены |
-| P1 | EEPROM/flash параметры и таблицы | **Частично (013–034):** CRC, layout, чтение, startup policy и атомарное применение есть; профиль HEAD и дампов `Town_*` вычислен, но таблицы, запись и вызов из `main.rs` — нет |
+| P1 | EEPROM/flash параметры и таблицы | **Частично (013–034, 040):** CRC, layout, чтение, startup policy и атомарное применение есть; профиль v4.9 `TOWN_V49` подтверждён реальными дампами, но таблицы, запись и вызов из `main.rs` — нет |
 | P1 | Отладочный вывод состояния | **Частично (039):** `EngineStateSnapshot` и `DebugFrame` с CRC готовы и покрыты host-тестами; транспорт UART/пин не подключён |
 | P1 | UART/protocol и suspended operations | Не начато |
 | P1 | Actuator control modules | Не начато |
 | P2 | Diagnostics, OBD, LTFT и optional modules | Не начато |
 | P2 | Differential verification и flash-image checks | Не начато |
-| **P0** | **Первый сквозной срез на железе** | **Следующая задача:** стенд по `AI_work/hardware_bringup_plan.md` со сборками `bench_ckps` и `bench_hall`: генератор → PD6, PD4 → светодиод, замер фронтов/dwell/искры |
+| **P0** | **Первый сквозной срез на железе** | **Следующая задача:** сначала транспорт `DebugFrame` (041), затем стенд по `AI_work/hardware_bringup_plan.md` со сборками `bench_ckps` и `bench_hall`: генератор → PD6, PD4 → светодиод, замер фронтов/dwell/искры |
 
 
 ## 6. Rust Zero Cost

@@ -107,8 +107,9 @@ pub use output::PortD4IgnitionPin;
 ))]
 pub use output::{IgnitionEnableConditions, IgnitionOutput, IgnitionPin};
 pub use parameters::{
-    CkpsParameterDecodeError, CkpsParameterError, CkpsParameterLoadConfig, CkpsParameterLoadError,
-    CkpsParameterOffsets, CkpsParameterSettings, EngineCkpsLoadError,
+    CkpsLegacyParameterProfile, CkpsParameterDecodeError, CkpsParameterError,
+    CkpsParameterLoadConfig, CkpsParameterLoadError, CkpsParameterOffsets, CkpsParameterOffsetsV49,
+    CkpsParameterSettings, EngineCkpsLoadError,
 };
 pub use snapshot::{EngineFaults, EngineStateSnapshot};
 pub use startup::{
