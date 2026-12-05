@@ -40,7 +40,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 
 ## 4. Текущее состояние
 
-Последний этап: **035** (`agent_master_plan_035.md`). История — в
+Последний этап: **036** (`agent_master_plan_036.md`). История — в
 `agent_master_plan_0NN.md`, краткие итоги — в `Answer_0NN.md`.
 Журнал этапа 005 не сохранился, есть только `Answer_005.md`.
 
@@ -49,7 +49,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - P0 toolchain baseline: nightly, `avr-none`, `-Zbuild-std=core`,
   `target-cpu=atmega1284p`, AVR-GCC 16.1.0.
 - Host-тесты и AVR-сборки воспроизводимы; ELF `elf32-avr`, архитектура `avr:51`.
-- Host: 75 тестов с default features, 65 без default features.
+- Host: 86 тестов с default features, 76 без default features.
 - CI `.github/workflows/ci.yml`: fmt, оба host-набора и AVR-сборка.
 - Неиспользуемые зависимости удалены; `Cargo.lock` сокращён на 185 строк.
 - `main.rs` — минимальный no_std entry point без фиктивных модулей.
@@ -62,6 +62,9 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 - HALL_SYNC (трамблер, N импульсов на 720°) и DWELL_CONTROL: измерение
   периода хода, выбор опорного/противоположного фронта, предсказание и
   логические события `DwellStart`/`Spark`.
+- Драйвер одного выхода зажигания `IgnitionOutput` и политика
+  `IgnitionEnableConditions`; `PortD4IgnitionPin` для AVR. Выход не
+  активируется без явной синхронизации и разрешения.
 - При `fuel_inject` — фаза по каналам и COMPB-планирование впрыска.
 - Engine state machine START/IDLE/WORK.
 - Все планировщики работают в bounded-очередях; overflow фиксируется fail-safe.
@@ -80,7 +83,8 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 ### 4.4 Структура кода
 
 - `engine_core/` разложен: `mod.rs` (фасад), `ckps.rs`, `hall.rs`,
-  `parameters.rs`, `startup.rs`, `injection.rs`, `ignition.rs`, `tests.rs`.
+  `hall_ignition.rs`, `output.rs`, `parameters.rs`, `startup.rs`,
+  `injection.rs`, `ignition.rs`, `tests.rs`.
 - Отдельные модули: `timing.rs`, `parameter_store.rs`, `eeprom.rs`,
   `eeprom_layout.rs`, `flash.rs`, `jumper.rs`, `sensor_snapshot.rs`,
   `system_timer.rs`, `watchdog.rs`.
@@ -95,19 +99,19 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P0 | Настроить и проверить Rust-toolchain/target для AVR | **Выполнено (002):** воспроизводимая AVR-сборка и `.elf` для ATmega1284P |
 | P0 | Timer2/Watchdog/ADC/CKPS baseline | **Выполнено (003, 009, 034):** 10 ms Timer2, WDT API, ADC snapshot через PAC, Timer1 capture FIFO |
 | P0 | Полный CKPS algorithm и engine state machine | **Выполнено для 60-2 (004, 010):** sync, recovered teeth, tooth-latch/angle, dwell/spark, START/IDLE/WORK; другие колёса — P2 |
-| P1 | Host-тестирование | **Выполнено (005/006/035):** core library, `test = false` для binary; 75/65 тестов |
+| P1 | Host-тестирование | **Выполнено (005/006/035/036):** core library, `test = false` для binary; 86/76 тестов |
 | P1 | CI и гигиена зависимостей | **Выполнено (034):** GitHub Actions fmt + host-тесты + AVR-сборка; неиспользуемые зависимости удалены |
 | P0 | Virtual 10 ms system timer и watchdog API | **Выполнено (003)** |
 | P0 | ADC и усреднение sensor values | **Частично (003):** sequential snapshot есть; scaled-значения и усреднение с C ещё не сверены |
 | P0 | CKPS/cam synchronization | **Выполнено для 60-2 (004, 010) и HALL_SYNC-трамблера (035);** cam/N+1 — P2 |
 | P0 | Engine state machine | **Выполнено (004)** |
-| P1 | Timing, injection и dwell | **Частично (010, 011, 035):** планирование, `DWELL_CONTROL` и преобразование параметров есть; runtime-настройки и outputs не подключены |
+| P1 | Timing, injection и dwell | **Частично (010, 011, 035, 036):** планирование, `DWELL_CONTROL`, драйвер выхода и политика разрешения есть; runtime-настройки и активация PD4 не подключены |
 | P1 | EEPROM/flash параметры и таблицы | **Частично (013–034):** CRC, layout, чтение, startup policy и атомарное применение есть; профиль HEAD и дампов `Town_*` вычислен, но таблицы, запись и вызов из `main.rs` — нет |
 | P1 | UART/protocol и suspended operations | Не начато |
 | P1 | Actuator control modules | Не начато |
 | P2 | Diagnostics, OBD, LTFT и optional modules | Не начато |
 | P2 | Differential verification и flash-image checks | Не начато |
-| **P0** | **Первый сквозной срез на железе** | **Следующая задача:** стенд по `AI_work/hardware_bringup_plan.md`: EEPROM → CKPS 60-2 → sync → одно событие зажигания на PD4 |
+| **P0** | **Первый сквозной срез на железе** | **Следующая задача:** подключить захват Timer1 для `HALL_SYNC` и явную активацию PD4, затем стенд по `AI_work/hardware_bringup_plan.md` |
 
 
 ## 6. Rust Zero Cost

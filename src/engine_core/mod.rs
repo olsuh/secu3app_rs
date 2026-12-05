@@ -52,9 +52,13 @@ mod ckps;
 /// соответствующий `#if defined(HALL_SYNC)` в исходном C.
 #[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
 mod hall;
+#[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
+mod hall_ignition;
 mod ignition;
 #[cfg(feature = "fuel_inject")]
 mod injection;
+#[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
+mod output;
 mod parameters;
 mod startup;
 #[cfg(test)]
@@ -65,12 +69,18 @@ pub use ckps::{
 };
 #[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
 pub use hall::{HallConfig, HallEdge, HallError, HallEvent, HallOutput, HallState};
+#[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
+pub use hall_ignition::HallIgnition;
 pub use ignition::IgnitionScheduleConfig;
 #[cfg(feature = "fuel_inject")]
 pub use injection::{
     InjectionConfigMode, InjectionConfigSettings, InjectionFuel, InjectionOperation,
     InjectionPulseReference, InjectionScheduleConfig, InjectionScheduleError,
 };
+#[cfg(all(target_arch = "avr", feature = "hall_sync"))]
+pub use output::PortD4IgnitionPin;
+#[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
+pub use output::{IgnitionEnableConditions, IgnitionOutput, IgnitionPin};
 pub use parameters::{
     CkpsParameterDecodeError, CkpsParameterError, CkpsParameterLoadConfig, CkpsParameterLoadError,
     CkpsParameterOffsets, CkpsParameterSettings, EngineCkpsLoadError,
