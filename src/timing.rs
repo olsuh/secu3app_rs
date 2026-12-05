@@ -334,9 +334,9 @@ mod timer1_compare {
 
     #[avr_device::interrupt(atmega1284p)]
     fn TIMER1_COMPA() {
-        #[cfg(feature = "bench_hall")]
+        #[cfg(any(feature = "bench_hall", feature = "bench_ckps"))]
         {
-            // Стендовый трамблер: событие применяется к PD4 прямо в ISR,
+            // Стендовый выход: событие применяется к PD4 прямо в ISR,
             // поэтому очередь DISPATCHED и главный цикл не участвуют.
             let event = free(|cs| {
                 let scheduled = SCHEDULED.borrow(cs);
@@ -355,11 +355,11 @@ mod timer1_compare {
                 Some(event)
             });
             if let Some(event) = event {
-                crate::engine_core::bench::apply(event.action);
+                crate::engine_core::bench_output::apply(event.action);
             }
         }
 
-        #[cfg(not(feature = "bench_hall"))]
+        #[cfg(not(any(feature = "bench_hall", feature = "bench_ckps")))]
         {
             free(|cs| {
                 let dispatched = DISPATCHED.borrow(cs);

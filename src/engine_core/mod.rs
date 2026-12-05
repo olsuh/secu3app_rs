@@ -46,6 +46,13 @@ use crate::timing::{IgnitionAction, QueueFull, WheelTiming};
 
 #[cfg(all(target_arch = "avr", feature = "bench_hall"))]
 pub mod bench;
+#[cfg(all(target_arch = "avr", feature = "bench_ckps"))]
+pub mod bench_ckps;
+#[cfg(all(
+    target_arch = "avr",
+    any(feature = "bench_hall", feature = "bench_ckps")
+))]
+pub(crate) mod bench_output;
 mod ckps;
 /// Декодер трамблера (`HALL_SYNC`) и управление накоплением (`DWELL_CONTROL`).
 ///
@@ -59,7 +66,11 @@ mod hall_ignition;
 mod ignition;
 #[cfg(feature = "fuel_inject")]
 mod injection;
-#[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
+#[cfg(any(
+    not(target_arch = "avr"),
+    feature = "hall_sync",
+    feature = "bench_ckps"
+))]
 mod output;
 mod parameters;
 mod startup;
@@ -79,9 +90,16 @@ pub use injection::{
     InjectionConfigMode, InjectionConfigSettings, InjectionFuel, InjectionOperation,
     InjectionPulseReference, InjectionScheduleConfig, InjectionScheduleError,
 };
-#[cfg(all(target_arch = "avr", feature = "hall_sync"))]
+#[cfg(all(
+    target_arch = "avr",
+    any(feature = "hall_sync", feature = "bench_ckps")
+))]
 pub use output::PortD4IgnitionPin;
-#[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
+#[cfg(any(
+    not(target_arch = "avr"),
+    feature = "hall_sync",
+    feature = "bench_ckps"
+))]
 pub use output::{IgnitionEnableConditions, IgnitionOutput, IgnitionPin};
 pub use parameters::{
     CkpsParameterDecodeError, CkpsParameterError, CkpsParameterLoadConfig, CkpsParameterLoadError,
@@ -599,6 +617,31 @@ impl EngineCore {
         self.ignition_queue.clear();
         #[cfg(target_arch = "avr")]
         crate::timing::clear_scheduled();
+    }
+
+    /// Условия разрешения стендового выхода зажигания по состоянию CKPS.
+    ///
+    /// Метод ничего не переключает: он только собирает признаки
+    /// синхронизации, ошибки декодера, отказа планировщика, переполнения
+    /// захватов и остановки. `capture_overflow` передаётся явно, потому что на
+    /// хосте очереди захватов нет.
+    #[cfg(any(
+        not(target_arch = "avr"),
+        feature = "hall_sync",
+        feature = "bench_ckps"
+    ))]
+    pub fn ignition_enable_conditions(
+        &self,
+        capture_overflow: bool,
+        stopped: bool,
+    ) -> output::IgnitionEnableConditions {
+        output::IgnitionEnableConditions {
+            synchronized: self.ckps.synchronized,
+            decoder_error: self.ckps.error,
+            schedule_failed: self.ckps.schedule_failed(),
+            capture_overflow,
+            stopped,
+        }
     }
 
     pub fn poll_cog_changed(&mut self) -> bool {

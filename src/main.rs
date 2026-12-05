@@ -14,6 +14,8 @@ use secu3app_core::engine_core::init_ckps_capture;
 use secu3app_core::engine_core::{EngineCore, EngineMode};
 #[cfg(feature = "bench_hall")]
 use secu3app_core::engine_core::{HallConfig, HallEdge, bench};
+#[cfg(feature = "bench_ckps")]
+use secu3app_core::engine_core::{IgnitionScheduleConfig, bench_ckps};
 #[cfg(feature = "bench_hall")]
 use secu3app_core::timing::ANGLE_MULTIPLIER;
 
@@ -29,6 +31,8 @@ pub extern "C" fn main() -> ! {
     sensor_snapshot::init(&dp.ADC);
     #[cfg(not(feature = "bench_hall"))]
     init_ckps_capture();
+    #[cfg(feature = "bench_ckps")]
+    bench_ckps::init(true);
     #[cfg(feature = "bench_hall")]
     {
         // Стендовый конфиг 4-цилиндрового трамблера, а не калибровка
@@ -57,16 +61,36 @@ pub extern "C" fn main() -> ! {
     let mut engine = EngineCore::new();
     #[cfg(feature = "ckps_startup_load")]
     engine.set_ckps_startup_status(jumper.status());
+    #[cfg(feature = "bench_ckps")]
+    {
+        // Демонстрационное расписание стенда, а не калибровка двигателя:
+        // 60-2, ВМТ на 20-м зубе, один канал, dwell ~3 мс и dead time ~0,5 мс
+        // при такте Timer1 3,2 мкс.
+        let configured = engine
+            .ckps
+            .configure_ignition_schedule(IgnitionScheduleConfig {
+                tdc_cog: 20,
+                channel: 0,
+                channel_count: 1,
+                dwell_ticks: 937,
+                dead_time_ticks: 156,
+            });
+        debug_assert!(configured);
+    }
     engine.rotation_timeout.set(20);
 
     loop {
         watchdog::reset();
-        let _ = engine.poll_cog_changed();
+        let cog_changed = engine.poll_cog_changed();
+        #[cfg(not(feature = "bench_ckps"))]
+        let _ = cog_changed;
         let _ = engine.poll_timed_event();
 
         if engine.rotation_stopped() {
             #[cfg(feature = "bench_hall")]
             bench::force_off();
+            #[cfg(feature = "bench_ckps")]
+            bench_ckps::force_off();
             engine.engine_stopped();
         }
 
@@ -76,6 +100,16 @@ pub extern "C" fn main() -> ! {
                 engine.rotation_timeout.set(20);
             }
             bench::update_enable(engine.rotation_stopped());
+        }
+
+        #[cfg(feature = "bench_ckps")]
+        {
+            if cog_changed {
+                engine.rotation_timeout.set(20);
+            }
+            let capture_overflow = engine.capture_overflowed();
+            let stopped = engine.rotation_stopped();
+            bench_ckps::update_enable(engine.ignition_enable_conditions(capture_overflow, stopped));
         }
 
         let sensors = sensor_snapshot::snapshot();

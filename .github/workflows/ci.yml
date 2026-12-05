@@ -38,7 +38,11 @@ jobs:
           # .cargo/config.toml contains a machine-specific linker path; the
           # environment variable takes precedence and points at the CI toolchain.
           CARGO_TARGET_AVR_NONE_LINKER: avr-gcc
-      - name: Build bench firmware
+      - name: Build bench_hall firmware
         run: cargo build --release --no-default-features --features avr-firmware,bench_hall -Zbuild-std=core --target avr-none
+        env:
+          CARGO_TARGET_AVR_NONE_LINKER: avr-gcc
+      - name: Build bench_ckps firmware
+        run: cargo build --release --no-default-features --features avr-firmware,bench_ckps -Zbuild-std=core --target avr-none
         env:
           CARGO_TARGET_AVR_NONE_LINKER: avr-gcc

@@ -12,15 +12,14 @@
 //! декодера, отсутствии переполнения очереди и вращении вала. При остановке
 //! или ошибке PD4 принудительно переводится в неактивный уровень.
 
+use super::bench_output;
 use super::hall::{HallConfig, HallEdge, HallState};
-use super::output::{IgnitionEnableConditions, IgnitionOutput, PortD4IgnitionPin};
+use super::output::IgnitionEnableConditions;
 use crate::timing::IgnitionAction;
 use avr_device::interrupt::{Mutex, free};
 use core::cell::{Cell, RefCell};
 
 static HALL: Mutex<RefCell<Option<HallState>>> = Mutex::new(RefCell::new(None));
-static OUTPUT: Mutex<RefCell<Option<IgnitionOutput<PortD4IgnitionPin>>>> =
-    Mutex::new(RefCell::new(None));
 static STROKE: Mutex<Cell<bool>> = Mutex::new(Cell::new(false));
 static SCHEDULE_FAILED: Mutex<Cell<bool>> = Mutex::new(Cell::new(false));
 
@@ -36,11 +35,10 @@ pub fn init(config: HallConfig, active_high: bool) {
     let reference_edge = config.reference_edge;
     free(|cs| {
         *HALL.borrow(cs).borrow_mut() = Some(HallState::new(config));
-        *OUTPUT.borrow(cs).borrow_mut() =
-            Some(IgnitionOutput::new(PortD4IgnitionPin::init(), active_high));
         STROKE.borrow(cs).set(false);
         SCHEDULE_FAILED.borrow(cs).set(false);
     });
+    bench_output::init(active_high);
     configure_capture(reference_edge);
 }
 
@@ -139,21 +137,13 @@ pub fn update_enable(stopped: bool) {
             stopped,
         };
 
-        let output_cell = OUTPUT.borrow(cs);
-        if let Some(output) = output_cell.borrow_mut().as_mut() {
-            output.update_enable(conditions);
-        }
+        bench_output::update_enable(conditions);
     });
 }
 
 /// Применяет сработавшее событие к PD4. Вызывается из COMPA ISR.
 pub fn apply(action: IgnitionAction) {
-    free(|cs| {
-        let output_cell = OUTPUT.borrow(cs);
-        if let Some(output) = output_cell.borrow_mut().as_mut() {
-            output.apply(action);
-        }
-    });
+    bench_output::apply(action);
 }
 
 /// Принудительно выключает PD4 и снимает запланированные события.
@@ -162,12 +152,7 @@ pub fn apply(action: IgnitionAction) {
 /// очередь до отказа, может поднять PD4 уже после `force_off`.
 pub fn force_off() {
     crate::timing::clear_scheduled();
-    free(|cs| {
-        let output_cell = OUTPUT.borrow(cs);
-        if let Some(output) = output_cell.borrow_mut().as_mut() {
-            output.force_off();
-        }
-    });
+    bench_output::force_off();
 }
 
 #[avr_device::interrupt(atmega1284p)]

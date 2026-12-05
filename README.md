@@ -16,6 +16,7 @@ ATmega1284P с частотой 20 МГц. Прошивка использует
   накопления `DWELL_CONTROL`;
 - драйвер одного выхода зажигания с политикой разрешения и fail-safe;
 - явная стендовая сборка `bench_hall`: захват ICP1 для трамблера и PD4;
+- явная стендовая сборка `bench_ckps`: CKPS 60-2 → одно событие зажигания → PD4;
 - очередь точных временных меток входного захвата Timer1;
 - расчёт угла зажигания, фиксация угла на опорном зубе и планирование
   накопления катушки и искры;
@@ -233,6 +234,31 @@ cargo build --release --no-default-features `
 На стенде используйте светодиод с резистором вместо катушки и общий провод
 генератора, платы и анализатора.
 
+### Стендовая активация `bench_ckps`
+
+Возможность `bench_ckps` добавляет AVR-модуль `engine_core/bench_ckps.rs`:
+захват ICP1 остаётся штатным (`init_ckps_capture`), `EngineCore` декодирует
+60-2 и планирует `DwellStart`/`Spark`, а COMPA применяет событие к PD4 прямо
+в прерывании. Общий драйвер выхода вынесен в `engine_core/bench_output.rs`.
+
+Выход разрешён только при синхронизации CKPS, отсутствии ошибки декодера,
+отсутствии отказа планировщика и переполнения захватов, а также при вращении
+вала. Условия собирает `EngineCore::ignition_enable_conditions`. При
+остановке или ошибке PD4 принудительно выключается, а очередь событий
+снимается.
+
+Демонстрационное расписание в `main.rs` — 60-2, ВМТ на 20-м зубе, один
+канал, dwell 937 и dead time 156 тактов. Это не калибровка двигателя:
+параметры EEPROM по-прежнему не загружаются. Для стенда:
+
+```powershell
+cargo build --release --no-default-features `
+  --features avr-firmware,bench_ckps -Zbuild-std=core --target avr-none
+```
+
+`bench_hall` и `bench_ckps` взаимоисключающие: обе возможности пытаются
+управлять одним PD4.
+
 ### Конфигурация впрыска
 
 При feature `fuel_inject` поле C `inj_config[2]` декодируется для бензина и
@@ -430,7 +456,9 @@ host-тесты с обоими наборами возможностей и AVR
 - [Трамблер HALL_SYNC и DWELL_CONTROL](src/engine_core/hall.rs)
 - [Драйвер выхода зажигания](src/engine_core/output.rs)
 - [Связка HallState и выхода](src/engine_core/hall_ignition.rs)
-- [Стендовый захват Timer1 и PD4](src/engine_core/bench.rs)
+- [Стендовый захват Timer1 и PD4 для трамблера](src/engine_core/bench.rs)
+- [Стендовый срез CKPS 60-2 → PD4](src/engine_core/bench_ckps.rs)
+- [Общий стендовый драйвер PD4](src/engine_core/bench_output.rs)
 - [Параметры CKPS](src/engine_core/parameters.rs)
 - [Startup policy](src/engine_core/startup.rs)
 - [Расчёт карты EEPROM](src/eeprom_layout.rs)
@@ -493,6 +521,8 @@ host-тесты с обоими наборами возможностей и AVR
 - [Итог этапа 036](AI_work/Answer_036.md)
 - [Журнал этапа 037](AI_work/agent_master_plan_037.md)
 - [Итог этапа 037](AI_work/Answer_037.md)
+- [Журнал этапа 038](AI_work/agent_master_plan_038.md)
+- [Итог этапа 038](AI_work/Answer_038.md)
 
 Комментарии к параметрам в исходном коде документируют масштаб, диапазон и
 назначение каждого значения, влияющего на планирование. Имена регистров,

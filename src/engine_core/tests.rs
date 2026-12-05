@@ -908,6 +908,67 @@ fn engine_stop_returns_to_start_and_resets_ckps() {
 }
 
 #[test]
+fn bench_ckps_conditions_require_sync_and_no_faults() {
+    let mut engine = EngineCore::new();
+    assert!(
+        !engine
+            .ignition_enable_conditions(false, false)
+            .output_allowed()
+    );
+
+    engine.ckps.synchronized = true;
+    assert!(
+        engine
+            .ignition_enable_conditions(false, false)
+            .output_allowed()
+    );
+
+    engine.ckps.error = true;
+    assert!(
+        !engine
+            .ignition_enable_conditions(false, false)
+            .output_allowed()
+    );
+
+    engine.ckps.error = false;
+    engine.ckps.mark_schedule_failed();
+    assert!(
+        !engine
+            .ignition_enable_conditions(false, false)
+            .output_allowed()
+    );
+
+    let mut engine = EngineCore::new();
+    engine.ckps.synchronized = true;
+    assert!(
+        !engine
+            .ignition_enable_conditions(true, false)
+            .output_allowed()
+    );
+    assert!(
+        !engine
+            .ignition_enable_conditions(false, true)
+            .output_allowed()
+    );
+}
+
+#[test]
+fn bench_ckps_demo_schedule_is_valid_for_default_wheel() {
+    let mut engine = EngineCore::new();
+    assert!(
+        engine
+            .ckps
+            .configure_ignition_schedule(IgnitionScheduleConfig {
+                tdc_cog: 20,
+                channel: 0,
+                channel_count: 1,
+                dwell_ticks: 937,
+                dead_time_ticks: 156,
+            })
+    );
+}
+
+#[test]
 fn engine_schedules_spark_and_dwell_events() {
     let mut engine = EngineCore::new();
     assert_eq!(
