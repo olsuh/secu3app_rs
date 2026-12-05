@@ -12,6 +12,8 @@ mod watchdog;
 #[cfg(not(feature = "bench_hall"))]
 use secu3app_core::engine_core::init_ckps_capture;
 use secu3app_core::engine_core::{EngineCore, EngineMode};
+#[cfg(feature = "bench_debug_uart")]
+use secu3app_core::engine_core::{EngineFaults, bench_uart};
 #[cfg(feature = "bench_hall")]
 use secu3app_core::engine_core::{HallConfig, HallEdge, bench};
 #[cfg(feature = "bench_ckps")]
@@ -28,6 +30,8 @@ pub extern "C" fn main() -> ! {
 
     watchdog::turn_off();
     secu3app_core::system_timer::init();
+    #[cfg(feature = "bench_debug_uart")]
+    bench_uart::init();
     sensor_snapshot::init(&dp.ADC);
     #[cfg(not(feature = "bench_hall"))]
     init_ckps_capture();
@@ -86,7 +90,8 @@ pub extern "C" fn main() -> ! {
         let _ = cog_changed;
         let _ = engine.poll_timed_event();
 
-        if engine.rotation_stopped() {
+        let stopped = engine.rotation_stopped();
+        if stopped {
             #[cfg(feature = "bench_hall")]
             bench::force_off();
             #[cfg(feature = "bench_ckps")]
@@ -99,7 +104,7 @@ pub extern "C" fn main() -> ! {
             if bench::take_stroke() {
                 engine.rotation_timeout.set(20);
             }
-            bench::update_enable(engine.rotation_stopped());
+            bench::update_enable(stopped);
         }
 
         #[cfg(feature = "bench_ckps")]
@@ -108,7 +113,6 @@ pub extern "C" fn main() -> ! {
                 engine.rotation_timeout.set(20);
             }
             let capture_overflow = engine.capture_overflowed();
-            let stopped = engine.rotation_stopped();
             bench_ckps::update_enable(engine.ignition_enable_conditions(capture_overflow, stopped));
         }
 
@@ -121,6 +125,16 @@ pub extern "C" fn main() -> ! {
                 && !engine.timed_event_overflowed()
                 && (engine.mode != EngineMode::Start || sensors.voltage > 0),
         );
+        #[cfg(feature = "bench_debug_uart")]
+        {
+            let faults = EngineFaults {
+                capture_overflow: engine.capture_overflowed(),
+                timed_event_overflow: engine.timed_event_overflowed(),
+                stopped,
+            };
+            bench_uart::poll(&engine.snapshot(faults));
+        }
+
         let _ = engine.take_stroke_event();
         let _ = engine.ckps.take_stroke_event();
     }

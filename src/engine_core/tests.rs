@@ -1,3 +1,6 @@
+use super::debug_transport::{
+    DEBUG_FRAME_PERIOD_TICKS, DEBUG_TX_CAPACITY, DebugFrameQueue, DebugFrameScheduler,
+};
 use super::*;
 #[cfg(feature = "fuel_inject")]
 use crate::timing::ANGLE_MULTIPLIER;
@@ -1354,4 +1357,89 @@ fn town_v49_profile_rejects_corrupted_dump_crc() {
             crate::parameter_store::ParameterRecordError::ChecksumMismatch { .. }
         ))
     ));
+}
+
+fn sample_debug_frame(seed: u8) -> [u8; DEBUG_FRAME_LEN] {
+    let mut frame = [0u8; DEBUG_FRAME_LEN];
+    for (index, byte) in frame.iter_mut().enumerate() {
+        *byte = seed.wrapping_add(index as u8);
+    }
+    frame
+}
+
+#[test]
+fn debug_frame_queue_preserves_frame_order() {
+    let first = sample_debug_frame(0x10);
+    let second = sample_debug_frame(0x40);
+    let mut queue = DebugFrameQueue::<DEBUG_TX_CAPACITY>::new();
+
+    assert!(queue.push_frame(&first));
+    assert!(queue.push_frame(&second));
+
+    let mut received = [0u8; DEBUG_FRAME_LEN];
+    for byte in &mut received {
+        *byte = queue.pop().expect("первый кадр должен быть в очереди");
+    }
+    assert_eq!(received, first);
+
+    for byte in &mut received {
+        *byte = queue.pop().expect("второй кадр должен быть в очереди");
+    }
+    assert_eq!(received, second);
+    assert_eq!(queue.pop(), None);
+}
+
+#[test]
+fn debug_frame_queue_never_stores_partial_frame() {
+    let frame = sample_debug_frame(0);
+    let overflow = [0xaa; DEBUG_FRAME_LEN];
+    let mut queue = DebugFrameQueue::<DEBUG_TX_CAPACITY>::new();
+
+    for _ in 0..3 {
+        assert!(queue.push_frame(&frame));
+    }
+    assert_eq!(queue.free_room(), 4);
+    assert!(!queue.push_frame(&overflow));
+
+    let mut received = [0u8; DEBUG_FRAME_LEN];
+    for byte in &mut received {
+        *byte = queue.pop().expect("первый кадр не должен быть потерян");
+    }
+    assert_eq!(received, frame);
+    assert_eq!(queue.free_room(), 24);
+    assert!(queue.push_frame(&overflow));
+}
+
+#[test]
+fn debug_frame_scheduler_respects_period_and_wraparound() {
+    let mut scheduler = DebugFrameScheduler::new();
+    scheduler.start(100);
+    assert!(!scheduler.due(100 + DEBUG_FRAME_PERIOD_TICKS - 1));
+    assert!(scheduler.due(100 + DEBUG_FRAME_PERIOD_TICKS));
+    assert!(!scheduler.due(100 + DEBUG_FRAME_PERIOD_TICKS));
+    assert!(scheduler.due(100 + 2 * DEBUG_FRAME_PERIOD_TICKS));
+
+    let mut wrapped = DebugFrameScheduler::new();
+    wrapped.start(65_530);
+    assert!(!wrapped.due(65_535));
+    assert!(wrapped.due(4));
+}
+
+#[test]
+fn debug_frame_queue_delivers_decodable_frame() {
+    let snapshot = EngineCore::new().snapshot(EngineFaults {
+        capture_overflow: true,
+        timed_event_overflow: false,
+        stopped: true,
+    });
+    let frame = DebugFrame::encode(&snapshot);
+    let mut queue = DebugFrameQueue::<DEBUG_TX_CAPACITY>::new();
+    assert!(queue.push_frame(frame.as_bytes()));
+
+    let mut bytes = [0u8; DEBUG_FRAME_LEN];
+    for byte in &mut bytes {
+        *byte = queue.pop().expect("кадр должен полностью пройти очередь");
+    }
+
+    assert_eq!(DebugFrame::decode(&bytes), Ok(snapshot));
 }

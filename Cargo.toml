@@ -60,6 +60,9 @@ bench_hall = ["hall_sync"]
 # Явная стендовая активация CKPS 60-2 → PD4.
 # Обычная прошивка эту возможность не включает.
 bench_ckps = []
+# Явная стендовая передача DebugFrame по USART0 (PD1/TXD).
+# Штатная прошивка USART0 не инициализирует.
+bench_debug_uart = []
 ckps_nplus1 = []
 split_angle = []
 hall_output = []

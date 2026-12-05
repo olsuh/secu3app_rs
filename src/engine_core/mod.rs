@@ -53,8 +53,12 @@ pub mod bench_ckps;
     any(feature = "bench_hall", feature = "bench_ckps")
 ))]
 pub(crate) mod bench_output;
+#[cfg(all(target_arch = "avr", feature = "bench_debug_uart"))]
+pub mod bench_uart;
 mod ckps;
 pub mod debug_frame;
+#[cfg(any(not(target_arch = "avr"), feature = "bench_debug_uart"))]
+mod debug_transport;
 /// Декодер трамблера (`HALL_SYNC`) и управление накоплением (`DWELL_CONTROL`).
 ///
 /// На хосте модуль компилируется всегда, чтобы поведение было покрыто
