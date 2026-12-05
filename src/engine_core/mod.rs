@@ -45,6 +45,13 @@ use crate::timing::IgnitionQueue;
 use crate::timing::{IgnitionAction, QueueFull, WheelTiming};
 
 mod ckps;
+/// Декодер трамблера (`HALL_SYNC`) и управление накоплением (`DWELL_CONTROL`).
+///
+/// На хосте модуль компилируется всегда, чтобы поведение было покрыто
+/// тестами. Для AVR код включается только фичей `hall_sync`, как и
+/// соответствующий `#if defined(HALL_SYNC)` в исходном C.
+#[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
+mod hall;
 mod ignition;
 #[cfg(feature = "fuel_inject")]
 mod injection;
@@ -56,6 +63,8 @@ mod tests;
 pub use ckps::{
     CkpsConfig, CkpsScheduleApplication, CkpsScheduleApplicationError, CkpsState, PlannedTimerEvent,
 };
+#[cfg(any(not(target_arch = "avr"), feature = "hall_sync"))]
+pub use hall::{HallConfig, HallEdge, HallError, HallEvent, HallOutput, HallState};
 pub use ignition::IgnitionScheduleConfig;
 #[cfg(feature = "fuel_inject")]
 pub use injection::{
