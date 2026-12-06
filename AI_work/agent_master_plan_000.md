@@ -131,7 +131,7 @@ ATmega1284P, 20 МГц, 115200 baud и набор функций SECU-3T.
 | P1 | Timing, injection и dwell | **Частично (010, 011, 035–038):** планирование, `DWELL_CONTROL`, драйвер выхода, политика разрешения и стендовый PD4 есть; runtime-настройки и штатные выходы не подключены |
 | P1 | EEPROM/flash параметры и таблицы | **Частично (013–034, 040):** CRC, layout, чтение, startup policy и атомарное применение есть; профиль v4.9 `TOWN_V49` подтверждён реальными дампами, но таблицы, запись и вызов из `main.rs` — нет |
 | P1 | Отладочный вывод состояния | **Выполнено (039, 041):** `EngineStateSnapshot` и `DebugFrame` с CRC покрыты host-тестами; стендовая передача по USART0 (PD1/TXD) включается только `bench_debug_uart` |
-| P1 | UART/protocol и suspended operations | **Частично (M001–M002):** отдельный `secu3man_rs` реализует подтверждённый протокол загрузчика `P/R/J/W/Y/Z/I/T` (страницы 256 Б, flash 128 КиБ, EEPROM 4 КиБ) с эмулятором и CLI; добавлен read-only разбор `TOWN_V49` (CRC, CKPS, впрыск) по реальным дампам. Запись параметров и вход в загрузчик из прошивки — нет |
+| P1 | UART/protocol и suspended operations | **Частично (M001–M003):** отдельный `secu3man_rs` реализует подтверждённый протокол загрузчика `P/R/J/W/Y/Z/I/T` (страницы 256 Б, flash 128 КиБ, EEPROM 4 КиБ) с эмулятором и CLI; есть разбор `TOWN_V49` (CRC, CKPS, впрыск) по реальным дампам и безопасная запись только этой записи с `--yes`, `--backup` и проверкой всего EEPROM. Вход в загрузчик из прошивки и GUI — нет |
 | P1 | Actuator control modules | Не начато |
 | P2 | Diagnostics, OBD, LTFT и optional modules | Не начато |
 | P2 | Differential verification и flash-image checks | Не начато |
